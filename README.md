@@ -629,6 +629,17 @@ Download a previous or specific version of an already installed app.
 Download one or more installation scripts to your desktop or convert them to local installers for "AppMan". To test the scripts, use the "`am -i '/path/to/script'`" command or enter the directory of the script and run the "`am -i ./script`" command, even using dedicated flags, if necessary (see "`-i`").
 
 ------------------------------------------------------------------------
+### `env`, `--env`
+ 
+ 		am env {PROGRAM}
+ 		am env --edit {PROGRAM}
+ 		am env --reset {PROGRAM}
+ 
+**Description**:
+
+Replace the AppImage with a wrapper that allows you to use a .env configuration file, enabling the program to run with variables you have defined. Adding the `--edit` flag will allow you to open the .env file using a text editor so you can make your changes. Using the `--reset` flag instead will reset the .env file to its default settings.
+
+------------------------------------------------------------------------
 ### `extra`, `-e`
 
 		am -e user/project {APPNAME}
