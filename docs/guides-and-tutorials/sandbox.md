@@ -67,6 +67,12 @@ To learn more about permissions, see https://github.com/mgord9518/aisap/tree/mai
 
 EXTRA: The behavior of this option can be tested in a completely standalone way by consulting the repository of its creator, at [Samueru-sama/aisap-am](https://github.com/Samueru-sama/aisap-am)
 
+----------------------------------------------------
+### How sandbox configuration files work (previous method and new method)
+In "AM," sandboxing, since its introduction, required replacing (with root permissions) the symbolic link in $PATH. However, as of version 11, the introduction of the `--env` option has shifted sandbox management to a `.sandbox` file located alongside the AppImage. This approach does not require root privileges to create, remove, or modify the sandbox. See the [guide on how the `--env` option works](./env.md).
+
+NOTE, if you are a user of the old sandboxing system and wish to use `--env` along with the new configuration files, you must disable the sandbox and then re-enable it. This ensures that your sandbox configuration files are preserved, even in the event of a reinstallation (see the `reinstall` option).
+
 ------------------------------------------------------------------------
 
 | [Back to "Guides and tutorials"](../../README.md#guides-and-tutorials) | [Back to "Main Index"](../../README.md#main-index) | ["Portable Linux Apps"](https://portable-linux-apps.github.io/) | [ "AppMan" ](https://github.com/ivan-hc/AppMan) |
