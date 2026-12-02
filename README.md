@@ -634,10 +634,11 @@ Download one or more installation scripts to your desktop or convert them to loc
  		am env {PROGRAM}
  		am env --edit {PROGRAM}
  		am env --reset {PROGRAM}
+		am env --undo {PROGRAM}
  
 **Description**:
 
-Replace the AppImage with a wrapper that allows you to use a .env configuration file, enabling the program to run with variables you have defined. Adding the `--edit` flag will allow you to open the .env file using a text editor so you can make your changes. Using the `--reset` flag instead will reset the .env file to its default settings.
+Replace the AppImage with a wrapper that allows you to use a .env configuration file, enabling the program to run with variables you have defined. Adding the `--edit` flag will allow you to open the .env file using a text editor so you can make your changes. Using the `--reset` flag instead will reset the .env file to its default settings. Use the `--undo` flag to undo everything, including configuration files for other options linked to this option (for example, `--sandbox`).
 
 ------------------------------------------------------------------------
 ### `extra`, `-e`
