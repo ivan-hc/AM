@@ -37,10 +37,15 @@ This will open the file in one of the supported editors (currently `vim` and `na
 am --env --reset {APPNAME}
 ```
 
+### Undo everything
+Use the `--undo` flag to undo everything, including configuration files for other options linked to this option (for example, `--sandbox`), as follows:
+```
+am --env --undo {APPNAME}
+```
+The .env and .sandbox files, as well as the wrapper, will be removed, and the AppImage will be renamed back to its original name (without the .real extension).
+
 ### Benefits and impact on installations
 Should you choose to perform a reinstallation, the `.env` and `.sandbox` files will be preserved, as will the automation process established by the `--env` flag.
-
-At the time of writing, there is no setting to reverse this process other than completely removing and reinstalling the AppImage. In fact, retaining this configuration does not, in itself, lead to any regressions.
 
 By default, starting with version 11, "AM" will automatically execute `--env` for all AppImages that are found to depend on `libfuse2` at the time of installation. This is an excellent alternative to the `nolibfuse` option; it preserves the integrity of the original AppImage without wasting resources ([see the guide dedicated to the `nolibfuse` option](./nolibfuse.md)).
 
