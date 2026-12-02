@@ -629,6 +629,18 @@ Download a previous or specific version of an already installed app.
 Download one or more installation scripts to your desktop or convert them to local installers for "AppMan". To test the scripts, use the "`am -i '/path/to/script'`" command or enter the directory of the script and run the "`am -i ./script`" command, even using dedicated flags, if necessary (see "`-i`").
 
 ------------------------------------------------------------------------
+### `env`, `--env`
+ 
+ 		am env {PROGRAM}
+ 		am env --edit {PROGRAM}
+ 		am env --reset {PROGRAM}
+		am env --undo {PROGRAM}
+ 
+**Description**:
+
+Replace the AppImage with a wrapper that allows you to use a .env configuration file, enabling the program to run with variables you have defined. Adding the `--edit` flag will allow you to open the .env file using a text editor so you can make your changes. Using the `--reset` flag instead will reset the .env file to its default settings. Use the `--undo` flag to undo everything, including configuration files for other options linked to this option (for example, `--sandbox`).
+
+------------------------------------------------------------------------
 ### `extra`, `-e`
 
 		am -e user/project {APPNAME}
@@ -1080,6 +1092,7 @@ Below you can access the documentation pages related to the use of "AM", complet
 - [Remove one or more applications](docs/guides-and-tutorials/remove.md)
 - [Clone a set of programs installed from other AM and AppMan configurations](docs/guides-and-tutorials/clone.md)
 - [Change the destination path of installed programs](docs/guides-and-tutorials/relocate.md)
+- [Running AppImage packages using custom environment variables](docs/guides-and-tutorials/env.md)
 - [Convert Type2 AppImages requiring libfuse2 to New Generation AppImages](docs/guides-and-tutorials/nolibfuse.md)
 - [Integrate local AppImages into the menu by dragging and dropping them](docs/guides-and-tutorials/launcher.md)
   - [How to create a launcher for a local AppImage](docs/guides-and-tutorials/launcher.md#how-to-create-a-launcher-for-a-local-appimage)

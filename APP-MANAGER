@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-AMVERSION="10.7-1"
+AMVERSION="11"
 
 # Determine main repository and branch
 AMREPO="https://raw.githubusercontent.com/ivan-hc/AM/main"
@@ -1014,11 +1014,11 @@ fi
 ################################################################################################################################################################
 
 # COMPLETION LIST
-available_options="about add apikey backup clean clone config disable downgrade download enable extra files hide home icons info \
+available_options="about add apikey backup clean clone config disable downgrade download enable env extra files hide home icons info \
 	install install-appimage integrate launcher list lock neodb newrepo nolibfuse off on overwrite purge query reinstall relocate remove sandbox \
 	search select sync template test translate unhide unlock update upgrade --all --appimages --apps --assume-yes --byname --clone --config --convert --debug \
-	--devmode-disable --devmode-enable --disable-notifications --enable-notifications --force-latest --help --home --icons \
-	-ias --launcher --less --lock --markdown --pkg --portable --rollback --disable-sandbox --reinstall --relocate --sandbox --system --translate --unlock --user $third_party_flags"
+	--devmode-disable --devmode-enable --disable-notifications --edit --enable-notifications --env --force-latest --help --home --icons \
+	-ias --launcher --less --lock --markdown --pkg --portable --reset --rollback --disable-sandbox --reinstall --relocate --sandbox --system --translate --undo --unlock --user $third_party_flags"
 
 _completion_lists() {
 	# Remove existing lists and download new ones
@@ -1763,6 +1763,170 @@ _use_clone() {
 }
 
 ################################################################################################################################################################
+#				ENV
+################################################################################################################################################################
+
+conf_files="env sandbox"
+env_supported_flags="--edit --reset --undo"
+
+_use_env_default_env_file() {
+	if [ ! -f "$APPIMAGE.env" ]; then
+		cat <<-HEREDOC >> "$APPIMAGE.env"
+		#!/bin/sh
+
+		if [ -f "$APPIMAGE.real" ] && head -c10 "$APPIMAGE.real" 2>/dev/null | grep -qa '^.ELF....AI$' && head -c1000000 "$APPIMAGE.real" 2>/dev/null | grep -qa 'AppImages require FUSE to run'; then
+		  printf "\n This AppImage require the EOL FUSE2 library to run!\n Exporting APPIMAGE_EXTRACT_AND_RUN=1, please wait...\n\n"
+		  export APPIMAGE_EXTRACT_AND_RUN=1
+		fi
+
+		if [ ! -f "$APPIMAGE.sandbox" ]; then
+		  [ -d "$APPIMAGE.home" ] && export HOME="$APPIMAGE.home"
+		  [ -d "$APPIMAGE.cache" ] && export XDG_CACHE_HOME="$APPIMAGE.cache"
+		  [ -d "$APPIMAGE.config" ] && export XDG_CONFIG_HOME="$APPIMAGE.config"
+		  [ -d "$APPIMAGE.share" ] && export XDG_DATA_HOME="$APPIMAGE.share"
+		fi
+
+		HEREDOC
+	fi
+}
+
+_use_env_create_script() {
+	# Rename the AppImage by adding a .real extension
+	mv "$APPIMAGE" "$APPIMAGE.real" || return 1
+	# Create the wrapper
+	cat <<-HEREDOC >> "$APPIMAGE"
+	#!/bin/sh
+
+	[ -f "$APPIMAGE.env" ] && . "$APPIMAGE.env"
+	[ -f "$APPIMAGE.sandbox" ] && . "$APPIMAGE.sandbox"
+
+	exec "$APPIMAGE.real" "\$@"
+	HEREDOC
+	chmod a+x "$APPIMAGE"
+	# Patch the updater script
+	tmpsedEEE=""
+	if ! grep -q '"$APP"\.real' "$UPDATER_SCRIPT"; then
+		tmpsedEEE="$(sed 's|"$APP"|"$APP"\.real|g' "$UPDATER_SCRIPT" 2>/dev/null)"
+		[ -n "$tmpsedEEE" ] && printf '%s' "$tmpsedEEE" > "$UPDATER_SCRIPT" && tmpsedEEE=""
+	fi
+	# Create .env configuration file
+	_use_env_default_env_file
+}
+
+_use_env_flags() {
+	env_status_on=""
+	if [ -f "$APPIMAGE.sandbox" ] || [ -f "$APPIMAGE.real" ] || [ -f "$APPIMAGE.env" ]; then
+		env_status_on="1"
+	fi
+	if echo "$FLAGS" | grep -q -- "--undo"; then
+		# Remove sandboxes
+		[ -f "$APPIMAGE.sandbox" ] && rm -f "$APPIMAGE.sandbox" && printf "Removed %b\n" "$APPIMAGE.sandbox" | _fit
+		tmpsedEEE=""
+		grep -q "chmod a-x" "$UPDATER_SCRIPT" && tmpsedEEE="$(sed 's|chmod a-x|chmod a+x|g' "$UPDATER_SCRIPT" 2>/dev/null)"
+		[ -n "$tmpsedEEE" ] && printf '%s' "$tmpsedEEE" > "$UPDATER_SCRIPT" && tmpsedEEE=""
+		# Remove the .real extension from the AppImage and remove the wrapper
+		if [ -f "$APPIMAGE.real" ] && [ -f "$APPIMAGE" ] && grep -q '#!.*bin.*sh' "$APPIMAGE"; then
+			rm -f "$APPIMAGE" && printf "Removed %b\n" "$APPIMAGE (wrapper)" | _fit
+			mv "$APPIMAGE.real" "$APPIMAGE" && printf "Renamed %b to %b\n" "$APPIMAGE.real" "$APPIMAGE" | _fit
+		fi
+		if [ -f "$APPIMAGE" ] && [ ! -x "$APPIMAGE" ]; then
+			chmod a+x "$APPIMAGE"
+		fi
+		if grep -q '"$APP"\.real' "$UPDATER_SCRIPT"; then
+			tmpsedEEE="$(sed 's|"$APP"\.real|"$APP"|g' "$UPDATER_SCRIPT" 2>/dev/null)"
+			[ -n "$tmpsedEEE" ] && printf '%s' "$tmpsedEEE" > "$UPDATER_SCRIPT" && tmpsedEEE=""
+		fi
+		# Remove the .env file
+		[ -f "$APPIMAGE.env" ] && rm -f "$APPIMAGE.env" && printf "Removed %b\n" "$APPIMAGE.env" | _fit
+	else
+		# Reset the .env file
+		if echo "$FLAGS" | grep -q -- "--reset" && [ -z "$env_no_reset" ]; then
+			if [ -n "$APPIMAGE" ] && [ -f "$APPIMAGE.real" ] && [ -f "$APPIMAGE.env" ]; then
+				rm -f "$APPIMAGE.env" && _use_env_default_env_file && printf "Reset %b\n" "$APPIMAGE.env" | _fit
+			fi
+		fi
+		# Edit the .env file
+		if echo "$FLAGS" | grep -q -- "--edit"; then
+			if [ -n "$APPIMAGE" ] && [ -f "$APPIMAGE.real" ] && [ -f "$APPIMAGE.env" ]; then
+				ed="${VISUAL:-${EDITOR:-}}"
+				if [ -n "$ed" ]; then
+					$ed "$APPIMAGE.env"
+				elif command -v vim >/dev/null 2>&1; then
+					vim "$APPIMAGE.env"
+				elif command -v nano >/dev/null 2>&1; then
+					nano "$APPIMAGE.env"
+				fi
+			fi
+		fi
+	fi
+}
+
+_use_env_set_env_msg() {
+	if [ -n "$pure_arg" ]; then
+		echo ""
+		printf "Set %b\n" "$APPIMAGE.env" | _fit
+	else
+		printf "Set %b\n" "$APPIMAGE.env" | _fit
+	fi
+}
+
+_use_env() {
+	_determine_args
+	ENTRIES="$(echo "$@" | cut -f2- -d ' ' | tr ' ' '\n' | grep -v -- "--")"
+	FLAGS=$(echo "$@" | tr ' ' '\n' | grep -- "--" | tr '\n ' ' ')
+	if [ -z "$ENTRIES" ]; then
+		echo "$DIVIDING_LINE"
+		echo $" USAGE: $AMCLI $1 [ARGUMENT]"
+		for flag in $env_supported_flags; do
+			printf -- "	%b %b %b [ARGUMENT]\n" "$AMCLI" "$1" "$flag"
+		done
+		echo "$DIVIDING_LINE"
+		exit 1
+	fi
+	for arg in $ENTRIES; do
+		_determine_argpath
+		APPIMAGE=""
+		if [ -f "$argpath/$arg" ]; then
+			APPIMAGE="$argpath/$arg"
+		fi
+		if [ -z "$APPIMAGE" ]; then
+			printf $" ✖ ERROR: \"%b\" is NOT an AppImage\n" "$arg"
+		else
+			# Determine updater script
+			UPDATER_SCRIPT=""
+			if [ -f "$argpath/AM-updater" ]; then
+				UPDATER_SCRIPT="$argpath/AM-updater"
+			elif [ -f "$argpath/AM-LOCK" ]; then
+				UPDATER_SCRIPT="$argpath/AM-LOCK"
+			fi
+			env_no_reset=""
+			if ! echo "$FLAGS" | grep -q -- "--undo" && [ ! -f "$APPIMAGE.real" ]; then
+				# Determine if the target file is an AppImage or a script
+				if head -c10 "$APPIMAGE" 2>/dev/null | grep -qa '^.ELF....AI$'; then
+					if grep -Eaoq -m 1 "appimage-extract" "$APPIMAGE" || file "$APPIMAGE" | grep -q 'static'; then
+						# Determine if the AppImage is already in a legacy sandbox
+						if grep -q "chmod a-x" "$UPDATER_SCRIPT" && [ ! -x "$APPIMAGE" ]; then
+							printf $"%b\n \"%b\" is already sandboxed!\n%b\n" "$DIVIDING_LINE" "$arg" "$DIVIDING_LINE" | sed "s/\!$/ [LEGACY CODE]/g"
+						else
+							_use_env_create_script && _use_env_set_env_msg && env_no_reset="1"
+						fi
+					fi
+				# Determine if the target file is a script that calls the AppImage
+				elif grep '#!.*bin.*sh' "$APPIMAGE" >/dev/null 2>&1 && [ -f "$APPIMAGE".real ] && head -c10 "$APPIMAGE".real 2>/dev/null | grep -qa '^.ELF....AI$'; then
+					if [ -f "$APPIMAGE.real" ] && grep -Eaoq -m 1 "appimage-extract" "$APPIMAGE.real" || file "$APPIMAGE.real" | grep -q 'static'; then
+						_use_env_default_env_file && _use_env_set_env_msg && env_no_reset="1"
+					fi
+				else
+					printf $" ✖ ERROR: \"%b\" is NOT an AppImage\n" "$arg"
+				fi
+			fi
+		fi
+		# Use flags
+		_use_env_flags
+	done
+}
+
+################################################################################################################################################################
 #				RELOCATE
 ################################################################################################################################################################
 
@@ -1785,7 +1949,9 @@ _use_relocate() {
 			if [ -n "$APPMAN_APPS_OLD" ]; then
 				for arg in $APPMAN_APPS_OLD; do
 					appname=$(echo "$arg" | sed 's:.*/::')
-					[ -f "$arg"/"$appname".env ] && mkdir -p "$SCRIPTDIR"/reinstall-backups && cp -r "$arg"/"$appname".env "$SCRIPTDIR"/reinstall-backups/"$appname".env
+					for ext in $conf_files; do
+						[ -f "$arg"/"$appname"."$ext" ] && mkdir -p "$SCRIPTDIR"/reinstall-backups && cp -r "$arg"/"$appname"."$ext" "$SCRIPTDIR"/reinstall-backups/"$appname"."$ext"
+					done
 					portable_dirs="cache config home share"
 					for d in $portable_dirs; do
 						[ -d "$SCRIPTDIR"/reinstall-backups/"$appname.$d" ] && rm -Rf "$SCRIPTDIR"/reinstall-backups/"$appname.$d"
@@ -1799,7 +1965,9 @@ _use_relocate() {
 			APPMAN_APPS_NEW=$(sort -u "$SCRIPTDIR"/am-clone.source.appman | sed 's:.*/::' | xargs)
 			"$AMCLIPATH_ORIGIN" -i --user "$APPMAN_APPS_NEW"
 			for appname in $APPMAN_APPS_NEW; do
-				[ -f "$SCRIPTDIR"/reinstall-backups/"$appname".env ] && cp -r "$SCRIPTDIR"/reinstall-backups/"$appname".env "$APPSPATH"/"$appname"/"$appname".env
+				for ext in $conf_files; do
+					[ -f "$SCRIPTDIR"/reinstall-backups/"$appname"."$ext" ] && cp -r "$SCRIPTDIR"/reinstall-backups/"$appname"."$ext" "$APPSPATH"/"$appname"/"$appname"."$ext"
+				done
 				portable_dirs="cache config home share"
 				for d in $portable_dirs; do
 					[ -d "$SCRIPTDIR"/relocate-backups/"$appname.$d" ] && cp -r "$SCRIPTDIR"/relocate-backups/"$appname.$d" "$APPSPATH"/"$appname"/"$appname.$d"
@@ -2010,16 +2178,21 @@ _use_verify() {
 		# Show URL and digest when in debug mode
 		[ -n "$debug_update" ] && printf "\nDownload URL: %s, Digest: %s\n" "$download_url" "$digest"
 		# Calculate checksums
-		if [ -f "$argpath"/"$arg" ]; then
-			checksum_sha1=$(sha1sum "$argpath/$arg" | awk '{print $1}')
-			checksum_sha256=$(sha256sum "$argpath/$arg" | awk '{print $1}')
-			checksum_sha512=$(sha512sum "$argpath/$arg" | awk '{print $1}')
-			checksum_md5=$(md5sum "$argpath/$arg" | awk '{print $1}')
+		APPLICATION=""
+		if [ -f "$argpath"/"$arg".real ] && [ -f "$argpath"/"$arg" ]; then
+			APPLICATION="$argpath/$arg.real"
+		elif [ -f "$argpath"/"$arg" ]; then
+			APPLICATION="$argpath/$arg"
+		elif [ -f "$argpath"/"$pure_arg".real ] && [ -f "$argpath"/"$pure_arg" ]; then
+			APPLICATION="$argpath/$pure_arg.real"
 		elif [ -f "$argpath"/"$pure_arg" ]; then
-			checksum_sha1=$(sha1sum "$argpath/$pure_arg" | awk '{print $1}')
-			checksum_sha256=$(sha256sum "$argpath/$pure_arg" | awk '{print $1}')
-			checksum_sha512=$(sha512sum "$argpath/$pure_arg" | awk '{print $1}')
-			checksum_md5=$(md5sum "$argpath/$pure_arg" | awk '{print $1}')
+			APPLICATION="$argpath/$pure_arg"
+		fi
+		if [ -n "$APPLICATION" ]; then
+			checksum_sha1=$(sha1sum "$APPLICATION" | awk '{print $1}')
+			checksum_sha256=$(sha256sum "$APPLICATION" | awk '{print $1}')
+			checksum_sha512=$(sha512sum "$APPLICATION" | awk '{print $1}')
+			checksum_md5=$(md5sum "$APPLICATION" | awk '{print $1}')
 		else
 			checksum_msg=$(echo $"Checksum cannot be verified, mismatch in binary name.")
 			printf "%b✖\033[0m %b \n" "${RED}" "$checksum_msg" | _fit
@@ -2638,6 +2811,9 @@ case "$1" in
 		done
 		rm -f "$AMDATADIR"/disable-notifications
 		;;
+	'env'|'--env')
+		_use_env "$@"
+		;;
 	'force-latest'|'--force-latest')
 		_use_force_latest "$@"
 		;;
@@ -2698,6 +2874,8 @@ case "$1" in
 		description_config=$(echo $"Description: Set a dedicated \$XDG_CONFIG_HOME for one or more AppImages.")
 		description_downgrade=$(echo $"Description: Download a previous or specific version of an already installed app.")
 		description_download=$(echo $"Description: Download one or more installation scripts to your desktop or convert them to local installers for \"AppMan\". To test the scripts, use the \"$AMCLI -i '/path/to/script'\" command or enter the directory of the script and run the \"$AMCLI -i ./script\" command, even using dedicated flags, if necessary (see \"-i\").")
+		description_env=$(echo $"Description: Replace the AppImage with a wrapper that allows you to use a .env configuration file, enabling the program to run with variables you have defined. Adding the --edit flag will allow you to open the .env file using a text editor so you can make your changes. Using the --reset flag instead will reset the .env file to its default settings.")
+		description_env2=$(echo $"Use the --undo flag to undo everything, including configuration files for other options linked to this option (for example, --sandbox).")
 		description_extra=$(echo $"Description: Install AppImages from github.com, outside the database. This allows you to install, update and manage them all like the others. Where \"user/project\" can be the whole URL to the github repository, give a name to the program so that it can be used from the command line. Optionally, add an \"univoque\" keyword if multiple AppImages are listed.")
 		description_files=$(echo $"Description: Shows the list of all installed programs, with sizes. By default apps are sorted by size, use \"--byname\" to sort by name. With the option \"--less\" it shows only the number of installed apps. Option \"-fi\" only shows installed apps, not the AppImages integrated with the \"--launcher\" option.")
 		description_help=$(echo $"Description: Prints this message.")
@@ -2819,6 +2997,15 @@ case "$1" in
 					${LightBlue}$AMCLI -d --convert {$_PROGRAM}\033[0m
 
 			$description_download
+
+			${Gold}env, --env\033[0m
+
+					${LightBlue}$AMCLI env {$_PROGRAM}
+					${LightBlue}$AMCLI env --edit {$_PROGRAM}
+					${LightBlue}$AMCLI env --reset {$_PROGRAM}
+					${LightBlue}$AMCLI env --undo {$_PROGRAM}\033[0m
+
+			$description_env $description_env2
 
 			${Gold}extra, -e\033[0m
 

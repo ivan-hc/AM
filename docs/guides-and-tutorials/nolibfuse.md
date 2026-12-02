@@ -3,13 +3,16 @@ The "libfuse.so.2" library (also known as "libfuse2") is a system library whose 
 
 Because it is insecure, **many Linux distributions stopped including it by default long ago**, while still maintaining the package in their repositories.
 
-In "AM", to allow old AppImages to run on systems without libfuse2, there are two solutions:
-1. The `--sandbox` option, to run the AppImage in a Bubblewrap sandbox (using SAS or Aisap as a frontend). Certainly the safest and most convenient solution.
-2. The `nolibfuse` option, which extracts and repackages the AppImage using the new runtime. A harmless solution, but it may impact system resources, depending on the size of the AppImage.
+In "AM", to allow old AppImages to run on systems without libfuse2, there are three solutions:
+1. The `--env` option (recommended), to run AppImages that depend on this library with APPIMAGE_EXTRACT_AND_RUN enabled, along with other variables of your choice.
+2. The `--sandbox` option (related to 1, above), to run the AppImage in a Bubblewrap sandbox (using SAS or Aisap as a frontend). Certainly the safest and most convenient solution.
+3. The `nolibfuse` option, which extracts and repackages the AppImage using the new runtime. A harmless solution, but it may impact system resources, depending on the size of the AppImage.
 
-This section focuses on the `nolibfuse` option. For `--sandbox`, [see the dedicated section](./sandbox.md).
+This section focuses on the `nolibfuse` option.
 
 NOTE, what's done with the `nolibfuse` option should be done by upstream developers, in their workflows, with all the benefits that come with it, including the ability to include the necessary information in the package to allow delta updates to work with the appropriate tools. "AM" only extracts and repackages the AppImages, replacing the obsolete runtime they included, but if these include information for delta updates, they will be unusable (i.e., the "AM" update will be performed by downloading the AppImage from scratch, instead of the few bits that actually changed).
+
+**It is recommended instead to use the `--env` option, available in "AM" 11 and later versions, in order to preserve the integrity of the original file (which is required for the checksum) and to avoid excessive resource consumption. [Learn more on the page dedicated to the `--env` option](./env.md)** or keep reading this guide.
 
 ------------------------------------------------------------------------
 
