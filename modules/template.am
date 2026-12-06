@@ -22,6 +22,16 @@ _read_rep() {
 	eval "$var_name=\$results"
 }
 
+# Escape the text in $1 for the replacement of a sed "s#...#...#" command
+_template_sed_escape() {
+	printf '%s' "$1" | sed 's/[\\&#]/\\&/g'
+}
+
+# Same as above, for text that ends up between double quotes in the installation script
+_template_sed_escape_quoted() {
+	printf '%s' "$1" | sed 's/[\\"$`]/\\&/g; s/[\\&#]/\\&/g'
+}
+
 # Installation scripts are mainly for the x86_64 architecture: if there is not one for x86_64, there is no alternative architecture counterpart
 
 MAIN_ARCH="x86_64"
@@ -106,7 +116,7 @@ _template_remove_duplicated_lines() {
 	[ -z "$COMMENT" ] && rm -f ./am-scripts/"$MAIN_ARCH"/"$arg" && echo $" OPERATION ABORTED!" && echo "" && exit 1
 	# Remove duplicated lines
 	if grep -q "^◆ $arg " ./am-scripts/list; then
-		sed -i "s/^◆ $arg .*/◆ $arg : ${COMMENT^}/g" ./am-scripts/list
+		sed -i "s#^◆ $arg .*#◆ $arg : $(_template_sed_escape "${COMMENT^}")#g" ./am-scripts/list
 	else
 		printf "◆ %b : %b\n" "$arg" "${COMMENT^}" >> ./am-scripts/list
 	fi
@@ -117,7 +127,7 @@ _template_comment_fixer() {
 }
 
 _template_description_if_hosted_elsewhere() {
-	sed -i "s#REPLACETHIS#$RESPONSE#g" ./am-scripts/"$MAIN_ARCH"/"$arg"
+	sed -i "s#REPLACETHIS#$(_template_sed_escape_quoted "$RESPONSE")#g" ./am-scripts/"$MAIN_ARCH"/"$arg"
 	# ADD A DESCRIPTION FOR THIS APPLICATION
 	_read_rep $" ◆ ADD A BRIEF DESCRIPTION FOR THIS APPLICATION $(echo -e '\n : ')" COMMENT
 	case "$COMMENT" in
@@ -206,7 +216,7 @@ _template_generate_desktop_file() {
 
 	# ICON
 	mkdir -p icons
-	curl -s -Lo ./icons/"$APP" ICONURL
+	curl -s -Lo ./icons/"$APP" "ICONURL"
 
 	# LAUNCHER
 	echo "[Desktop Entry]
@@ -698,7 +708,7 @@ for arg in $ARGS; do
 				case "$ICONURL" in
 				'')	sed -i "s#ICONURL#https://raw.githubusercontent.com/Portable-Linux-Apps/Portable-Linux-Apps.github.io/main/icons/$arg.png#g" ./am-scripts/"$MAIN_ARCH"/"$arg"
 					;;
-				*)	sed -i "s#ICONURL#$ICONURL#g" ./am-scripts/"$MAIN_ARCH"/"$arg"
+				*)	sed -i "s#ICONURL#$(_template_sed_escape_quoted "$ICONURL")#g" ./am-scripts/"$MAIN_ARCH"/"$arg"
 					;;
 				esac
 				echo "$DIVIDING_LINE"
@@ -706,7 +716,7 @@ for arg in $ARGS; do
 				_read_rep $" ◆ NAME OF THE APP (for the \"Name\" entry of the .desktop file): " APPNAME
 				case "$APPNAME" in
 				*)
-					sed -i "s#APPNAME#$APPNAME#g" ./am-scripts/"$MAIN_ARCH"/"$arg"
+					sed -i "s#APPNAME#$(_template_sed_escape_quoted "$APPNAME")#g" ./am-scripts/"$MAIN_ARCH"/"$arg"
 					;;
 				esac
 				echo "$DIVIDING_LINE"
