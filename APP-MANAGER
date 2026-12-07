@@ -1014,7 +1014,7 @@ fi
 ################################################################################################################################################################
 
 # COMPLETION LIST
-available_options="about add apikey backup clean clone config disable downgrade download enable env extra files hide home icons info \
+available_options="about add apikey backup check-updates clean clone config disable downgrade download enable env extra files hide home icons info \
 	install install-appimage integrate launcher list lock neodb newrepo nolibfuse off on overwrite purge query reinstall relocate remove sandbox \
 	search select sync template test translate unhide unlock update upgrade --all --appimages --apps --assume-yes --byname --clone --config --convert --debug \
 	--devmode-disable --devmode-enable --disable-notifications --edit --enable-notifications --env --force-latest --help --home --icons \
@@ -1985,6 +1985,7 @@ _use_relocate() {
 _sync_installation_scripts() {
 	printf $"%b\n Checking for changes of the installation scripts in the online database...\n" "$DIVIDING_LINE"
 	_determine_args
+	_add_check_mode_to_updaters
 	for arg in $ARGS; do
 		argpath_items=$(echo "$ARGPATHS" | grep "/$arg$" | xargs)
 		for argpath in $argpath_items; do
@@ -1994,7 +1995,7 @@ _sync_installation_scripts() {
 				if [ -n "$scriptname" ] && grep -q "^◆ $scriptname :" "$AMDATADIR/$ARCH-apps"; then
 					CURRENT=$(cat "$argpath"/.am-installer/"$scriptname")
 					SOURCE=$(_use_online_reading_tool "$APPSDB"/"$scriptname")
-					if [ "$CURRENT" = "$SOURCE" ]; then
+					if [ "$(echo "$CURRENT" | grep -vxF -- "$AM_CHECK_LINE")" = "$(echo "$SOURCE" | grep -vxF -- "$AM_CHECK_LINE")" ]; then
 						echo -ne "\r" 2>/dev/null
 					else
 						printf $" ◆ %b%b\033[0m has changed, you may need to reinstall it, see\n   https://github.com/ivan-hc/AM/blob/main/programs/%b/%b\n" "${RED}" "$scriptname" "$ARCH" "$scriptname"
@@ -2218,6 +2219,65 @@ _use_verify() {
 ################################################################################################################################################################
 #				UPDATE
 ################################################################################################################################################################
+
+# Line that lets an "AM-updater" script report the latest version and stop
+AM_CHECK_LINE='[ "${1:-}" = "--check" ] && { echo "$version"; exit 0; }'
+
+# Add the check mode to the "AM-updater" scripts of apps installed before it existed
+_add_check_mode_to_updaters() {
+	for argpath in $ARGPATHS; do
+		[ -f "$argpath"/AM-updater ] && [ -w "$argpath"/AM-updater ] || continue
+		grep -qF -- "$AM_CHECK_LINE" "$argpath"/AM-updater && continue
+		sed -i '/^\[ -n "\$version" \]/a [ "${1:-}" = "--check" ] \&\& { echo "$version"; exit 0; }' "$argpath"/AM-updater
+	done
+}
+
+# Print "name, installed version, latest version, status" (tab separated), change nothing
+_check_updates_of_app() {
+	installed="" latest="" status=""
+	if [ -f "$1"/AM-LOCK ]; then
+		status="locked"
+	elif [ ! -f "$1"/AM-updater ] || ! grep -qF -- "$AM_CHECK_LINE" "$1"/AM-updater; then
+		# Never run an updater without the check mode, it would update the app
+		status="unsupported"
+	else
+		version0=$(cat "$1"/version 2>/dev/null)
+		if version=$(cd "$1" && ./AM-updater --check 2>/dev/null </dev/null) && [ -n "$version" ]; then
+			[ "$version" = "$version0" ] && status="current" || status="update"
+			latest=$(echo "$version" | _check_version_filters)
+		else
+			status="error"
+		fi
+		[ -n "$version0" ] && installed=$(echo "$version0" | _check_version_filters)
+	fi
+	printf '%s\t%s\t%s\t%s\n' "${1##*/}" "$installed" "$latest" "$status"
+}
+
+_use_check_updates() {
+	shift
+	appsdirs="$APPSPATH"
+	if [ "$AMCLI" = am ]; then
+		_detect_appman_apps
+		appsdirs="$APPSPATH $APPMAN_APPSPATH"
+	fi
+	# Not "_determine_args", which can remove broken installations
+	found=""
+	for appsdir in $appsdirs; do
+		for argpath in "$appsdir"/*; do
+			[ -f "$argpath"/remove ] || continue
+			arg="${argpath##*/}"
+			[ "$arg" = am ] && continue # "AM" itself
+			if [ "$#" -gt 0 ] && ! printf '%s\n' "$@" | grep -qxF -- "$arg"; then
+				continue
+			fi
+			found="$found $arg"
+			_check_updates_of_app "$argpath"
+		done
+	done
+	for arg in "$@"; do
+		echo "$found" | tr ' ' '\n' | grep -qxF -- "$arg" || printf '%s\t\t\tnot-installed\n' "$arg"
+	done
+}
 
 _update_updatable_apps_msg_head() {
 	printf $" %b\"%b\" CAN MANAGE UPDATES FOR THE FOLLOWING PROGRAMS\033[0m:\n%b\n\n" "${Gold}" "$AMCLIUPPER" "$DIVIDING_LINE"
@@ -2469,6 +2529,7 @@ _use_update() {
 	_online_check
 	_update_github_api_key_in_the_updater_files
 	_clean_all_tmp_directories_from_appspath >/dev/null
+	_add_check_mode_to_updaters
 
 	ENTRIES="$(echo "$@" | cut -f2- -d ' ' | tr ' ' '\n' | grep -v -- "^-\|^$1$")"
 	FLAGS=$(echo "$@" | tr ' ' '\n' | grep -- "--" | tr '\n ' ' ')
@@ -2779,6 +2840,9 @@ case "$1" in
 	'appman'|'--user')
 		_use_appman
 		;;
+	'check-updates')
+		_use_check_updates "$@"
+		;;
 	'clean'|'-c')
 		_use_clean
 		;;
@@ -2867,6 +2931,7 @@ case "$1" in
 		description_about_markdown=$(echo $"Add -m or --markdown to see the markdown version. Requires the terminal to be at least 80 columns wide.")
 		description_apikey=$(echo $"Description: Accede to github APIs using your personal access tokens. The file named \"ghapikey.txt\" will be saved in $AMDATADIR. Run it without arguments to be asked for the token (hidden input). Use \"del\" to remove it.")
 		description_backup=$(echo $"Description: Create a snapshot of the current version of an installed program.")
+		description_check_updates=$(echo $"Description: Shows which installed apps have an update, without installing anything. Prints one line per app, with the name, the installed version, the latest version and the status, separated by tabs. Write the names of apps to check only those.")
 		description_clean=$(echo $"Description: Removes all the unnecessary files and folders.")
 		description_clone=$(echo $"Description: Clone the list of installed apps to an \"am-clone.source\" file, or search for an existing one on the desktop (priority), in $HOME, or across the entire system and removable devices. Add \"-i\" or \"install\" if you want to install or add the listed apps to a new configuration, to share it with anyone on other PCs and configurations. Add the \"--system\" or \"--user\" flag if you want all listed apps to be installed system-wide or locally respectively.
 
@@ -2963,6 +3028,13 @@ case "$1" in
 					${LightBlue}$AMCLI -b {$_PROGRAM}\033[0m
 
 			$description_backup
+
+			${Gold}check-updates\033[0m
+
+					${LightBlue}$AMCLI check-updates
+					${LightBlue}$AMCLI check-updates {$_PROGRAM}\033[0m
+
+			$description_check_updates
 
 			${Gold}clean, -c\033[0m
 
