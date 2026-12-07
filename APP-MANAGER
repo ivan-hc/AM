@@ -595,7 +595,7 @@ _online_check_tool() {
 _online_check() {
 	if ! _online_check_tool; then
 		printf $"\n %b is offline, please check your internet connection and try again\n\n" "$AMCLI"
-		exit 0
+		exit "${1:-0}"
 	fi
 }
 
@@ -2357,6 +2357,18 @@ _alt_gh_filter() {
 	fi
 }
 
+# A file, because updaters run in background subshells
+_update_mark_failed() {
+	echo "$arg" >> "$UPDATE_FAILURES"
+}
+
+_update_exit() {
+	status=0
+	[ -s "$UPDATE_FAILURES" ] && status=1
+	rm -f "$UPDATE_FAILURES"
+	exit "$status"
+}
+
 _update_run_updater() {
 	if [ -z "$WGETV" ]; then # Patch the AM-updater in case $WGETCMD is needed but missing
 		if grep -q "$WGETCMD " "$argpath"/AM-updater; then
@@ -2376,17 +2388,27 @@ _update_run_updater() {
 	if grep -sq "Checksum failure" "$argpath"/AM-VERIFIED; then
 		rm -f "$argpath"/version # Triggers AM-updater to re-download the Appimage binary
 	fi
+	version_before=$(cat "$argpath"/version 2>/dev/null)
 	if [ -z "$debug_update" ]; then
 		"$argpath"/AM-updater >/dev/null 2>&1
 	else
 		"$argpath"/AM-updater
+	fi
+	updater_status=$?
+	# Not the exit status alone: updaters end with "notify-send", which fails without a desktop session
+	update_failed=""
+	if [ "$updater_status" != 0 ] && [ "$(cat "$argpath"/version 2>/dev/null)" = "$version_before" ]; then
+		update_failed=1
+		_update_mark_failed
 	fi
 	_alt_gh_off "$argpath"/AM-updater 2>/dev/null
 	checksum_msg=$(_use_verify | xargs 2>/dev/null)
 	if [ -z "$debug_update" ]; then
 		end=$(date +%s)
 		timelapsed=$((end - start))
-		if [ "$timelapsed" = 1 ]; then
+		if [ -n "$update_failed" ]; then
+			timelapsed_msg=$(printf $" %b✖\033[0m $APPNAME update failed, add \"--debug\" to see why \n" "${RED}")
+		elif [ "$timelapsed" = 1 ]; then
 			timelapsed_msg=$(printf $" %b✔\033[0m $APPNAME is updated, $timelapsed second elapsed! \n" "${Green}")
 		else
 			timelapsed_msg=$(printf $" %b✔\033[0m $APPNAME is updated, $timelapsed seconds elapsed! \n" "${Green}")
@@ -2394,6 +2416,7 @@ _update_run_updater() {
 		printf -- "%b%b\n" "$timelapsed_msg" "$checksum_msg" | sed 's/^ //g; s/^/ /g'
 	fi
 	if [ -n "$debug_update" ]; then
+		[ -n "$update_failed" ] && printf $" %b✖\033[0m $APPNAME update failed \n" "${RED}"
 		[ -n "$checksum_msg" ] && printf -- "%b\n" "$checksum_msg" | sed 's/^ //g; s/^/ /g'
 		echo "$DIVIDING_LINE"
 	fi
@@ -2413,6 +2436,7 @@ _update_app() {
 		fi
 	else
 		printf $" %b✖\033[0m %b is read-only, cannot update it!\n" "${RED}" "$APPNAME"
+		_update_mark_failed
 	fi
 }
 
@@ -2466,7 +2490,9 @@ _update_launchers() {
 }
 
 _use_update() {
-	_online_check
+	_online_check 1
+	UPDATE_FAILURES="${TMPDIR:-/tmp}/am-update-failures.$$"
+	rm -f "$UPDATE_FAILURES"
 	_update_github_api_key_in_the_updater_files
 	_clean_all_tmp_directories_from_appspath >/dev/null
 
@@ -2493,32 +2519,38 @@ _use_update() {
 			_use_sync
 			printf $" >> %bEND OF ALL PROCESSES\033[0m << \n%b\n" "${LightBlue}" "$DIVIDING_LINE"
 			sleep 0.2
-			exit 0
+			_update_exit
 		fi
 		printf $"%b\n >> %bEND OF ALL PROCESSES\033[0m << \n%b\n" "$DIVIDING_LINE" "${LightBlue}" "$DIVIDING_LINE"
 		sleep 0.2
-		exit 0
+		_update_exit
 	else
 		[ -n "$debug_update" ] && echo "$DIVIDING_LINE"
 		_determine_args
 		for arg in $ENTRIES; do
 			argpath_items=$(echo "$ARGPATHS" | grep "/$arg$" | xargs)
+			if [ -z "$argpath_items" ]; then
+				printf $" %b✖\033[0m %b cannot be updated, program not found \n" "${RED}" "$(echo "$arg" | tr '[:lower:]' '[:upper:]')"
+				_update_mark_failed
+			fi
 			for argpath in $argpath_items; do
 				if [ -f "$argpath"/AM-updater ]; then
 					cd "$argpath" 2>/dev/null || exit 1
 					_update_app
 				elif [ ! -d "$argpath" ]; then
 					printf $" %b✖\033[0m %b cannot be updated, program not found \n" "${RED}" "$(echo "$arg" | tr '[:lower:]' '[:upper:]')"
+					_update_mark_failed
 				else
 					UPDATERS=$(cd "$argpath" 2>/dev/null && find . -name "*update*" -print 2>/dev/null)
 					[ -n "$UPDATERS" ] && arg_autoupdatable=", it may have its update system"
 					[ "$arg" = "$AMCLI" ] && arg_autoupdatable=", use \"-s\" instead"
 					printf $" %b✖\033[0m %b cannot be updated%b\n" "${RED}" "$(echo "$arg" | tr '[:lower:]' '[:upper:]')" "$arg_autoupdatable"
+					_update_mark_failed
 				fi
 			done
 		done
 		wait
-		exit 0
+		_update_exit
 	fi
 }
 
@@ -2837,10 +2869,12 @@ case "$1" in
 	'update'|'upgrade'|'-u'|'-U')
 		if [ -n "$NO_COLOR" ]; then
 			_use_update "$@" | sed -e 's/\x1b\[[0-9;]*m//g'
+			exit "${PIPESTATUS[0]}"
 		elif [ -t 1 ]; then
 			_use_update "$@"
 		else
 			_use_update "$@" | sed -e 's/\x1b\[[0-9;]*m//g'
+			exit "${PIPESTATUS[0]}"
 		fi
 		;;
 	'version'|'-v'|'--version')
