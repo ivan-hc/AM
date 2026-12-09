@@ -1,6 +1,6 @@
-#!/usr/bin/env bash
+#!/bin/sh
 
-# AM INSTALL SCRIPT VERSION 3.5
+# AM INSTALL SCRIPT VERSION 3.6
 set -u
 APP=wine
 SITE="mmtrt/WINE_AppImage"
@@ -12,13 +12,33 @@ printf '\n%s' "rm -f /usr/local/share/applications/$APP-AM.desktop" >> ../remove
 chmod a+x ../remove || exit 1
 
 # DOWNLOAD AND PREPARE THE APP, $version is also used for updates
-wine_args=$(curl -Ls https://api.github.com/repos/mmtrt/WINE_AppImage/releases | sed 's/[()",{} ]/\n/g' | grep -oi "https.*x86_64.*mage$" | sort -u | uniq)
-printf "Select a URL from this menu (read carefully) or any other key to abort:\n-----------------------------------------------------------------------\n"; sleep 1
-	select version in $wine_args; do [ -n "$version" ] && break || echo ">>> Invalid Selection, aborted!" && exit 0
-done
-wget "$version" || exit 1
+printf '%s' "
+ Choose which version of $APP AppImage to use:
+
+ 1) Stable
+ 2) Staging
+ 3) Devel
+ 4) Proton
+ 5) Proton Experimental
+
+ Which version you choose (type a number and press ENTER)?" >&2 && read -r response
+RELEASE=""
+[ "$response" = "1" ] && RELEASE="stable"
+[ "$response" = "2" ] && RELEASE="staging"
+[ "$response" = "3" ] && RELEASE="devel"
+[ "$response" = "4" ] && RELEASE="proton"
+[ "$response" = "5" ] && RELEASE="proton-exp"
+[ -z "$RELEASE" ] && exit 1
+
+version=$(curl -Ls https://api.github.com/repos/"$SITE"/releases | sed 's/[()",{} ]/\n/g' | grep -oi "https.*mage$" | grep -vi "i386\|i686\|aarch64\|arm64\|armv7l" | grep -i "continuous-$RELEASE/" | head -1)
+if [ -z "$version" ]; then
+	printf "\n 💀 ERROR: it seems that upstream removed %b, please retry\n" "$RELEASE" && exit 1
+else
+	wget "$version" || exit 1
+fi
 cd ..
 mv ./tmp/*mage ./"$APP"
+# Keep this space in sync with other installation scripts
 rm -R -f ./tmp || exit 1
 echo "$version" > ./version
 chmod a+x ./"$APP" || exit 1
@@ -32,8 +52,8 @@ cat >> ./AM-updater << 'EOF'
 set -u
 APP=wine
 SITE="mmtrt/WINE_AppImage"
-version0=$(cat "/opt/$APP/version"); tag=$(echo "$version0" | tr '/' '\n' | tail -2 | head -1)
-version=$(curl -Ls https://api.github.com/repos/mmtrt/WINE_AppImage/releases | sed 's/[()",{} ]/\n/g' | grep -oi "https.*/download/$tag/.*x86_64.*mage$" | head -1)
+version0=$(cat "/opt/$APP/version")
+version=$(curl -Ls https://api.github.com/repos/"$SITE"/releases | sed 's/[()",{} ]/\n/g' | grep -oi "https.*mage$" | grep -vi "i386\|i686\|aarch64\|arm64\|armv7l" | grep -i "continuous-REPLACETHIS/" | head -1)
 [ -n "$version" ] || { echo "Error getting link"; exit 1; }
 if command -v appimageupdatetool >/dev/null 2>&1; then
 	cd "/opt/$APP" || exit 1
@@ -55,3 +75,4 @@ else
 fi
 EOF
 chmod a+x ./AM-updater || exit 1
+sed -i "s/REPLACETHIS/$RELEASE/g" /opt/"$APP"/AM-updater
