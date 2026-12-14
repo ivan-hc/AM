@@ -146,10 +146,33 @@ _about_real_source() {
 	fi
 }
 
+_about_convert_size_values() {
+	awk -v m="${1:-1}" 'function h(n,u,i){split("B KB MB GB TB PB EB",u);for(i=1;n>=1024&&i<7;i++)n/=1024;return sprintf("%.0f %s",n,u[i])}
+	{s=$0;while(match(s,/[0-9]+([.][0-9]+)?/)){p=substr(s,1,RSTART-1);n=substr(s,RSTART,RLENGTH);r=substr(s,RSTART+RLENGTH);printf "%s%s",p,(n>=m&&p!~/[0-9.,A-Za-z]$/&&r!~/^[0-9.,A-Za-z]/)?h(n):n;s=r}print s}'
+}
+
 _about_extra_data() {
-	about_extra_data=$(echo "$markdown_page" | grep "^# KIND:\|^# SIZE:\|^# REQUIRES:" 2>/dev/null)
-	if [ -n "$about_extra_data" ]; then
-		printf "\n%b\n" "$about_extra_data" | sed 's/^# //g; s/REQUIRES: /REQUIRES (host libraries):\n/g' | _fit | sed 's/ Host_Libraries//g; s/\*//g'
+	# Kind of program
+	about_extra_data_kind=$(echo "$markdown_page" | grep "^# KIND:" 2>/dev/null)
+	if [ -n "$about_extra_data_kind" ]; then
+		printf "\n%b\n" "$about_extra_data_kind" | sed 's/^# KIND:/TYPE:/g' | _fit
+	fi
+	# Disk usage
+	if [ -z "$disk_usage" ]; then
+		about_extra_data_size=$(echo "$markdown_page" | grep "^# SIZE:" 2>/dev/null)
+		if [ -n "$about_extra_data_size" ]; then
+			about_extra_data_size_value=$(echo "$about_extra_data_size" | tr ' ' '\n' | grep "[0-9]" | _about_convert_size_values | uniq)
+			if [ "$(echo "$about_extra_data_size_value" | wc -l)" = 2 ]; then
+				printf "\nDOWNLOAD SIZE: %b\nINSTALLED SIZE: %b\n" "$(echo "$about_extra_data_size_value" | head -1)" "$(echo "$about_extra_data_size_value" | tail -1)" | _fit
+			else
+				printf "\nSIZE: %b\n" "$about_extra_data_size_value" | _fit
+			fi
+		fi
+	fi
+	# Dependencies (host libraries)
+	about_extra_data_requires=$(echo "$markdown_page" | grep "^# REQUIRES:" 2>/dev/null)
+	if [ -n "$about_extra_data_requires" ]; then
+		printf "\n%b\n" "$about_extra_data_requires" | sed 's/^# //g; s/REQUIRES: /REQUIRES:\n/g' | _fit | sed 's/ Host_Libraries//g; s/\*//g'
 	fi
 }
 
@@ -161,7 +184,6 @@ _about_description() {
 	about_screenshot=""
 	about_site=""
 	about_source=""
-	about_extra_data=""
 	if echo "$markdown_page" | grep -q "^==="; then
 		about_description=$(echo "$markdown_page" | awk '/^===$/{f=!f; next} f')
 		about_screenshot=$(echo "$markdown_page" | grep "^# SCREENSHOTS:" | sed 's/^# SCREENSHOTS: *//' | tr ' ' '\n' | grep . | grep -v "contribute_ss.webp")
@@ -192,6 +214,7 @@ _about_markdown() {
 }
 
 _about() {
+	disk_usage=""
 	if echo "$SCRIPTNAMES" | grep -q "^$arg$" || grep -q "^$arg$" "$AMDATADIR/list" || echo "$ARGPATHS" | grep -q "/$arg$"; then
 		[ ! -f "$AMDATADIR/$ARCH-apps" ] && _completion_lists
 		# Determine if the program is part of a metapackage
