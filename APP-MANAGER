@@ -939,9 +939,14 @@ _third_party_lsts_generator() {
 
 _sync_third_party_lists() {
 	_am_extras_sources
+	[ "$update_in_progress" = 1 ] && set -m
 	for tp_list in $third_party_lists; do
-		_third_party_lsts_generator &
+		_third_party_lsts_generator </dev/null &
 	done
+	if [ "$update_in_progress" = 1 ]; then
+		set +m
+		wait
+	fi
 }
 
 _completion_list_third_party() {
@@ -1315,6 +1320,7 @@ _check_version_if_binary_in_place() {
 _check_version() {
 	rm -f "$AMCACHEDIR"/version-args
 	_determine_args
+	[ "$update_in_progress" = 1 ] && set -m
 	for arg in $ARGS; do
 		(
 		argpath_items=$(echo "$ARGPATHS" | tr ' ' '\n' | grep "/$arg$" | xargs)
@@ -1354,8 +1360,9 @@ _check_version() {
 				fi
 			fi
 		done
-		) &
+		) </dev/null &
 	done
+	[ "$update_in_progress" = 1 ] && set +m
 	wait
 }
 
@@ -2366,7 +2373,7 @@ _update_exit() {
 	status=0
 	[ -s "$UPDATE_FAILURES" ] && status=1
 	rm -f "$UPDATE_FAILURES"
-	exit "$status"
+	exit "${1:-$status}"
 }
 
 update_failed_msg=$(echo $"update failed")
@@ -2393,7 +2400,8 @@ _update_run_updater() {
 	fi
 	version_before=$(cat "$argpath"/version 2>/dev/null)
 	if [ -z "$debug_update" ]; then
-		"$argpath"/AM-updater >/dev/null 2>&1
+		# Include the shell's termination diagnostic in the quiet redirection.
+		{ "$argpath"/AM-updater; } >/dev/null 2>&1
 	else
 		"$argpath"/AM-updater
 	fi
@@ -2425,6 +2433,17 @@ _update_run_updater() {
 	fi
 }
 
+# During updates, enable job control only while spawning background jobs.
+# Foreground commands must still receive Ctrl+C from the terminal.
+_update_interrupt() {
+	trap '' INT TERM
+	for update_group in $(jobs -p); do
+		kill -s TERM -- "-$update_group" 2>/dev/null
+	done
+	wait
+	_update_exit "$1"
+}
+
 _update_app() {
 	APPNAME=$(echo "$arg" | tr '[:lower:]' '[:upper:]')
 	if ! echo "$argpath" | grep -q "^/opt\|^/var/opt" && [ "$AMCLI" != appman ]; then
@@ -2433,7 +2452,13 @@ _update_app() {
 	[ -z "$debug_update" ] && start=$(date +%s) || printf " %b✔\033[0m $APPNAME\n\n" "${Green}"
 	if [ -w "$argpath"/AM-updater ]; then
 		if [ -z "$debug_update" ]; then
-			_update_run_updater &
+			set -m
+			(
+				set +m
+				trap '_alt_gh_off "$argpath"/AM-updater 2>/dev/null; exit 143' TERM
+				_update_run_updater
+			) </dev/null &
+			set +m
 		else
 			_update_run_updater
 		fi
@@ -2493,8 +2518,11 @@ _update_launchers() {
 }
 
 _use_update() {
-	_online_check 1
+	update_in_progress=1
 	UPDATE_FAILURES="${TMPDIR:-/tmp}/am-update-failures.$$"
+	trap '_update_interrupt 130' INT
+	trap '_update_interrupt 143' TERM
+	_online_check 1
 	rm -f "$UPDATE_FAILURES"
 	_update_github_api_key_in_the_updater_files
 	_clean_all_tmp_directories_from_appspath >/dev/null
