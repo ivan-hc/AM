@@ -8,7 +8,7 @@ trap 'rm -rf "$tmp"' EXIT
 _log "Testing interruption of parallel updates"
 
 awk '
-	/^_alt_gh_(on|off)\(\)/,/^}$/
+	/^(_alt_gh_on|_alt_gh_off|_check_version|_sync_third_party_lists)\(\)/,/^}$/
 	/^_update_mark_failed\(\)/ { copy = 1 }
 	/^_use_force_latest\(\)/ { exit }
 	copy
@@ -19,16 +19,26 @@ _update_github_api_key_in_the_updater_files() { :; }
 _clean_all_tmp_directories_from_appspath() { :; }
 _update_determine_gh_apps_number() { :; }
 _clean_amcachedir() { :; }
-_update_list_updatable_apps() { :; }
+_update_list_updatable_apps() { [ "$signal" != scan ] || _check_version; }
+_check_version_if_version_file_exists() { [ "$arg" != one ] || interrupt_job; }
 _update_updatable_apps_msg_head() { :; }
 _update_determine_apps_version_changes() { echo summary; }
 _determine_args() { :; }
 _use_verify() { :; }
-_use_sync() { echo sync; }
+_use_sync() { echo sync; [ "$signal" != sync ] || _sync_third_party_lists; }
+_am_extras_sources() { :; }
+_third_party_lsts_generator() { interrupt_job; }
+interrupt_job() {
+	trap 'touch "$TMPDIR/$signal.stopped"; exit' TERM
+	kill -INT "$manager_pid"
+	sleep 2
+}
 
 cd "$TMPDIR" || exit 1
 export manager_pid=$$
 AMCLI=appman
+AMCACHEDIR="$TMPDIR"
+third_party_lists=demo
 APPMAN_APPSPATH="$TMPDIR"
 ARGS="one two"
 ARGPATHS=$(printf '%s\n' "$PWD/one" "$PWD/two")
@@ -40,11 +50,12 @@ DRIVER
 
 for app in one two; do
 	mkdir "$tmp/$app" || exit 1
+	touch "$tmp/$app/remove" "$tmp/$app/version"
 	cat > "$tmp/$app/AM-updater" <<'UPDATER'
 #!/usr/bin/env bash
 # https://api.github.com
 case "$signal" in
-	success) exit 0 ;;
+	success|sync) exit 0 ;;
 	failure) exit 1 ;;
 esac
 # Wait for the child to handle TERM before the updater exits.
@@ -83,6 +94,10 @@ check_interrupt() {
 	fi
 }
 
+for stage in scan sync; do
+	run_update 130 "$stage"
+	[ -f "$tmp/$stage.stopped" ] || _fail "$stage job did not stop"
+done
 check_interrupt 130 INT
 check_interrupt 143 TERM one two
 run_update 0 success

@@ -939,9 +939,14 @@ _third_party_lsts_generator() {
 
 _sync_third_party_lists() {
 	_am_extras_sources
+	[ "$update_in_progress" = 1 ] && set -m
 	for tp_list in $third_party_lists; do
-		_third_party_lsts_generator &
+		_third_party_lsts_generator </dev/null &
 	done
+	if [ "$update_in_progress" = 1 ]; then
+		set +m
+		wait
+	fi
 }
 
 _completion_list_third_party() {
@@ -1315,6 +1320,7 @@ _check_version_if_binary_in_place() {
 _check_version() {
 	rm -f "$AMCACHEDIR"/version-args
 	_determine_args
+	[ "$update_in_progress" = 1 ] && set -m
 	for arg in $ARGS; do
 		(
 		argpath_items=$(echo "$ARGPATHS" | tr ' ' '\n' | grep "/$arg$" | xargs)
@@ -1354,8 +1360,9 @@ _check_version() {
 				fi
 			fi
 		done
-		) &
+		) </dev/null &
 	done
+	[ "$update_in_progress" = 1 ] && set +m
 	wait
 }
 
@@ -2426,21 +2433,16 @@ _update_run_updater() {
 	fi
 }
 
+# During updates, enable job control only while spawning background jobs.
+# Foreground commands must still receive Ctrl+C from the terminal.
 _update_interrupt() {
 	local group
 	trap '' INT TERM
-	# Only updater jobs are active here. Signal each group, including
-	# its downloads, without signaling the calling shell.
 	for group in $(jobs -p); do
 		kill -TERM -- "-$group" 2>/dev/null
 	done
 	wait
 	_update_exit "$1"
-}
-
-_update_wait() {
-	wait
-	trap - INT TERM
 }
 
 _update_app() {
@@ -2451,9 +2453,6 @@ _update_app() {
 	[ -z "$debug_update" ] && start=$(date +%s) || printf " %b✔\033[0m $APPNAME\n\n" "${Green}"
 	if [ -w "$argpath"/AM-updater ]; then
 		if [ -z "$debug_update" ]; then
-			trap '_update_interrupt 130' INT
-			trap '_update_interrupt 143' TERM
-			# Give the worker its own process group, then keep its children in it.
 			set -m
 			(
 				set +m
@@ -2483,7 +2482,7 @@ _update_all_apps() {
 			fi
 		done
 	done
-	_update_wait
+	wait
 	_update_determine_apps_version_changes
 	_clean_all_tmp_directories_from_appspath >/dev/null
 	[ -z "$pending_args" ] && [ -d "$APPMAN_APPSPATH" ] && rm -Rf "$APPMAN_APPSPATH"/*/tmp
@@ -2520,8 +2519,11 @@ _update_launchers() {
 }
 
 _use_update() {
-	_online_check 1
+	local update_in_progress=1
 	UPDATE_FAILURES="${TMPDIR:-/tmp}/am-update-failures.$$"
+	trap '_update_interrupt 130' INT
+	trap '_update_interrupt 143' TERM
+	_online_check 1
 	rm -f "$UPDATE_FAILURES"
 	_update_github_api_key_in_the_updater_files
 	_clean_all_tmp_directories_from_appspath >/dev/null
@@ -2579,7 +2581,7 @@ _use_update() {
 				fi
 			done
 		done
-		_update_wait
+		wait
 		_update_exit
 	fi
 }
