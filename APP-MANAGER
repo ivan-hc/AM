@@ -2366,7 +2366,7 @@ _update_exit() {
 	status=0
 	[ -s "$UPDATE_FAILURES" ] && status=1
 	rm -f "$UPDATE_FAILURES"
-	exit "$status"
+	exit "${1:-$status}"
 }
 
 update_failed_msg=$(echo $"update failed")
@@ -2393,7 +2393,8 @@ _update_run_updater() {
 	fi
 	version_before=$(cat "$argpath"/version 2>/dev/null)
 	if [ -z "$debug_update" ]; then
-		"$argpath"/AM-updater >/dev/null 2>&1
+		# Include Bash's termination diagnostic in the quiet redirection.
+		{ "$argpath"/AM-updater; } >/dev/null 2>&1
 	else
 		"$argpath"/AM-updater
 	fi
@@ -2425,6 +2426,23 @@ _update_run_updater() {
 	fi
 }
 
+_update_interrupt() {
+	local group
+	trap '' INT TERM
+	# Only updater jobs are active here. Signal each group, including
+	# its downloads, without signaling the calling shell.
+	for group in $(jobs -p); do
+		kill -TERM -- "-$group" 2>/dev/null
+	done
+	wait
+	_update_exit "$1"
+}
+
+_update_wait() {
+	wait
+	trap - INT TERM
+}
+
 _update_app() {
 	APPNAME=$(echo "$arg" | tr '[:lower:]' '[:upper:]')
 	if ! echo "$argpath" | grep -q "^/opt\|^/var/opt" && [ "$AMCLI" != appman ]; then
@@ -2433,7 +2451,16 @@ _update_app() {
 	[ -z "$debug_update" ] && start=$(date +%s) || printf " %b✔\033[0m $APPNAME\n\n" "${Green}"
 	if [ -w "$argpath"/AM-updater ]; then
 		if [ -z "$debug_update" ]; then
-			_update_run_updater &
+			trap '_update_interrupt 130' INT
+			trap '_update_interrupt 143' TERM
+			# Give the worker its own process group, then keep its children in it.
+			set -m
+			(
+				set +m
+				trap '_alt_gh_off "$argpath"/AM-updater 2>/dev/null; exit 143' TERM
+				_update_run_updater
+			) </dev/null &
+			set +m
 		else
 			_update_run_updater
 		fi
@@ -2456,7 +2483,7 @@ _update_all_apps() {
 			fi
 		done
 	done
-	wait
+	_update_wait
 	_update_determine_apps_version_changes
 	_clean_all_tmp_directories_from_appspath >/dev/null
 	[ -z "$pending_args" ] && [ -d "$APPMAN_APPSPATH" ] && rm -Rf "$APPMAN_APPSPATH"/*/tmp
@@ -2552,7 +2579,7 @@ _use_update() {
 				fi
 			done
 		done
-		wait
+		_update_wait
 		_update_exit
 	fi
 }
