@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/env sh
 # Run only the update functions, with local stand-ins for all network and app operations.
 . "$(dirname "$0")/test-common.sh"
 manager=${AM_MANAGER:-$(dirname "$0")/../APP-MANAGER}
@@ -7,7 +7,9 @@ tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 _log "Testing interruption of parallel updates"
 
+# Use AM's own interpreter for its extracted functions.
 awk '
+	NR == 1 { print }
 	/^(_alt_gh_on|_alt_gh_off|_check_version|_sync_third_party_lists)\(\)/,/^}$/
 	/^_update_mark_failed\(\)/ { copy = 1 }
 	/^_use_force_latest\(\)/ { exit }
@@ -47,20 +49,21 @@ GH_API_ALLOWED=0
 ALT_GH=https://example.invalid
 _use_update "$@"
 DRIVER
+chmod +x "$tmp/update.sh" || exit 1
 
 for app in one two; do
 	mkdir "$tmp/$app" || exit 1
 	touch "$tmp/$app/remove" "$tmp/$app/version"
 	cat > "$tmp/$app/AM-updater" <<'UPDATER'
-#!/usr/bin/env bash
+#!/usr/bin/env sh
 # https://api.github.com
-case "$signal" in
+case "${signal:?}" in
 	success|sync) exit 0 ;;
 	failure) exit 1 ;;
 esac
 # Wait for the child to handle TERM before the updater exits.
 trap 'exit 143' TERM
-bash -c '
+sh -c '
 	trap "echo stopped > stopped; exit" TERM
 	# The second worker signals the manager once both traps are in place.
 	if ! mkdir ../ready 2>/dev/null; then
@@ -74,23 +77,22 @@ UPDATER
 done
 
 run_update() {
-	local expected=$1 signal=$2 status=0
+	expected=$1 signal=$2 status=0
 	shift 2
-	TMPDIR="$tmp" signal="$signal" bash "$tmp/update.sh" -U "$@" > "$tmp/log" 2>&1 || status=$?
+	TMPDIR="$tmp" signal="$signal" "$tmp/update.sh" -U "$@" > "$tmp/log" 2>&1 || status=$?
 	[ "$status" = "$expected" ] || _fail "$signal: expected $expected, got $status"
 }
 
 check_interrupt() {
-	local signal=$2
 	run_update "$@"
-	rmdir "$tmp/ready" || _fail "$signal: updaters did not run"
+	rmdir "$tmp/ready" || _fail "$2: updaters did not run"
 	for app in one two; do
-		[ -f "$tmp/$app/stopped" ] || _fail "$signal: $app child did not stop"
-		grep -Fq 'https://api.github.com' "$tmp/$app/AM-updater" || _fail "$signal: proxy left enabled"
+		[ -f "$tmp/$app/stopped" ] || _fail "$2: $app child did not stop"
+		grep -Fq 'https://api.github.com' "$tmp/$app/AM-updater" || _fail "$2: proxy left enabled"
 		rm -f "$tmp/$app/stopped"
 	done
 	if grep -Eq 'summary|sync|is updated' "$tmp/log"; then
-		_fail "$signal: unexpected output after cancellation"
+		_fail "$2: unexpected output after cancellation"
 	fi
 }
 
