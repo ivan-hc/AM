@@ -19,6 +19,7 @@ _log "Done.\n"
 ./test-am-defaults.sh
 ./test-am-hide.sh
 ./test-am-install.sh
+./test-am-update-interrupt.sh
 ./test-am-checksum.sh
 ./test-am-repair.sh
 ./test-am-launcher.sh
