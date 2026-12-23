@@ -13,6 +13,43 @@ _add() {
 	done
 }
 
+# Write $1.gz and $1.zst next to $1, keeping the plain file (lister and
+# tools/am2pla-site still read it). -n strips gzip's name/mtime so unchanged
+# lists compress to identical bytes instead of churning every run.
+_compress() {
+	[ -f "$1" ] || return
+	gzip -9 -knf "$1"
+	zstd -f -k -q --ultra -22 "$1"
+}
+
+# Publish the combined per-arch archive: canonical 4-file site layout in ONE
+# file so zstd's window can exploit the apps≈appimages∪portable duplication
+# (measured 430KB vs 855KB per-file for x86_64). Format (plain text, §-framed):
+#   # AM-LISTS-V1 <arch>
+#   # SECTION apps          ◆ x86_64-apps lines, verbatim
+#   # SECTION appimages     ◆ x86_64-appimages lines, verbatim
+#   # SECTION portable      ◆ x86_64-portable lines, verbatim
+#   # SECTION stats-appimages / stats-portable (x86_64 only; tag suffix kept)
+#   # END
+# Sections are written by direct cat (no sort -u) so a round-trip is
+# byte-identical to the separate files - no line lost, none invented.
+_combined() {
+	_comb_arch="$1"
+	_comb_out="$2"
+	{
+		printf '# AM-LISTS-V1 %s\n' "$_comb_arch"
+		printf '# SECTION apps\n' && cat "$_comb_arch-apps"
+		printf '# SECTION appimages\n' && cat "$_comb_arch-appimages"
+		printf '# SECTION portable\n' && cat "$_comb_arch-portable"
+		if [ "$_comb_arch" = x86_64 ]; then
+			[ -f stats-appimages ] && printf '# SECTION stats-appimages\n' && cat stats-appimages
+			[ -f stats-portable ] && printf '# SECTION stats-portable\n' && cat stats-portable
+		fi
+		printf '# END\n'
+	} > "$_comb_out" || return 1
+	_compress "$_comb_out"
+}
+
 _run_lister() {
 	[ -f "./$arch/$arg" ] || return
 
@@ -94,10 +131,10 @@ for arch in $DIRS; do
 
 	for type in appimages portable; do
 		if [ -f "$arch-$type" ]; then
-			sort -u "$arch-$type" > list && mv list "$arch-$type"
+			sort -u "$arch-$type" > list && mv list "$arch-$type" && _compress "$arch-$type"
 		fi
 		if [ "$arch" = x86_64 ] && [ -f "stats-$type" ]; then
-			sort -u "stats-$type" > list && mv list "stats-$type"
+			sort -u "stats-$type" > list && mv list "stats-$type" && _compress "stats-$type"
 		fi
 	done
 
@@ -120,7 +157,15 @@ for arch in $DIRS; do
 		done
 	fi
 
-	[ -f "$arch-tmplist" ] && sort "$arch-tmplist" > "$arch-apps"
+	if [ -f "$arch-tmplist" ]; then
+		sort "$arch-tmplist" > "$arch-apps" && _compress "$arch-apps"
+	fi
 	rm -f "$arch-tmplist"
+
+	# Combined archive needs the final sorted appimages/portable/apps on disk.
+	# Missing sublists (empty arch) degrade to empty sections, never abort.
+	[ -f "$arch-appimages" ] || : > "$arch-appimages"
+	[ -f "$arch-portable" ] || : > "$arch-portable"
+	_combined "$arch" "$arch-lists"
 done
 echo "Done!"

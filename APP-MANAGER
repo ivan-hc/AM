@@ -186,6 +186,111 @@ _use_online_reading_tool() {
 	fi
 }
 
+# Fetch a text list from $1, preferring its .zst/.gz variant (lister.sh
+# publishes <$1>.zst and <$1>.gz next to the plain file). Try zstd, then
+# gzip, then the plain file; a variant only wins if it downloads, decompresses
+# and yields at least one ◆ line. file:// URLs (newrepo) skip the suffixes.
+# $3, when set, is the combined-archive URL to try FIRST (same .zst/.gz/plain
+# ladder); on success the whole archive is split and the requested section
+# lands in $2. Section names: apps, appimages, portable (+ stats-* on x86_64).
+_fetch_apps_list() {
+	_list_url="$1"
+	_list_dest="$2"
+	_list_combined_url="$3"
+	_list_tmpdir="${TMPDIR:-/tmp}"
+	_list_tmp=$(mktemp "$_list_tmpdir/am-list.XXXXXX") || return 1
+	_list_ok=""
+	# Combined archive first: one request replaces up to three per-file ones.
+	# Custom/overridden URLs (env/newrepo) never reach here - callers pass ""
+	# for them, and a 404/partial archive simply falls through to per-file.
+	# In-process cache: _sync_databases asks for apps+appimages+portable in
+	# one run; without this the combined archive would be re-downloaded 3x.
+	_list_cache="${_list_tmpdir}/am-lists.${ARCH}.$$"
+	case "${_list_combined_url:-}" in
+		""|file://*)
+			:
+			;;
+		*)
+			if [ -s "$_list_cache" ]; then
+				_extract_list_section "$_list_cache" "$_list_dest" && [ -s "$_list_dest" ] && _list_ok=1
+			fi
+			if [ -z "$_list_ok" ] && command -v zstd >/dev/null 2>&1; then
+				if _use_online_reading_tool "${_list_combined_url}.zst" | zstd -dcq 2>/dev/null > "$_list_cache" && _extract_list_section "$_list_cache" "$_list_dest" && [ -s "$_list_dest" ]; then
+					_list_ok=1
+				fi
+			fi
+			if [ -z "$_list_ok" ] && command -v gzip >/dev/null 2>&1; then
+				if _use_online_reading_tool "${_list_combined_url}.gz" | gzip -dc 2>/dev/null > "$_list_cache" && _extract_list_section "$_list_cache" "$_list_dest" && [ -s "$_list_dest" ]; then
+					_list_ok=1
+				fi
+			fi
+			if [ -z "$_list_ok" ]; then
+				if _use_online_reading_tool "$_list_combined_url" > "$_list_cache" && _extract_list_section "$_list_cache" "$_list_dest" && [ -s "$_list_dest" ]; then
+					_list_ok=1
+				fi
+			fi
+			# Failed/partial archive never becomes the cache or leaks to dest.
+			[ -n "$_list_ok" ] || { : > "$_list_dest"; rm -f "$_list_cache"; }
+		;;
+	esac
+	if [ -z "$_list_ok" ]; then
+		case "$_list_url" in
+			file://*)
+			;;
+			*)
+				if command -v zstd >/dev/null 2>&1; then
+					if _use_online_reading_tool "${_list_url}.zst" | zstd -dcq 2>/dev/null | grep "^◆" > "$_list_tmp" && [ -s "$_list_tmp" ]; then
+						_list_ok=1
+					fi
+				fi
+				if [ -z "$_list_ok" ] && command -v gzip >/dev/null 2>&1; then
+					if _use_online_reading_tool "${_list_url}.gz" | gzip -dc 2>/dev/null | grep "^◆" > "$_list_tmp" && [ -s "$_list_tmp" ]; then
+						_list_ok=1
+					fi
+				fi
+			;;
+		esac
+		if [ -z "$_list_ok" ]; then
+			_use_online_reading_tool "$_list_url" 2>/dev/null | grep "^◆" > "$_list_tmp"
+		fi
+		# grep-filtered temp -> dest (never writes a partial section here).
+		_fetch_rc=0
+		cat "$_list_tmp" > "$_list_dest" || _fetch_rc=$?
+		rm -f "$_list_tmp"
+		return "$_fetch_rc"
+	fi
+	rm -f "$_list_tmp"
+	return 0
+}
+
+# Split one section out of a combined archive file. $1=archive file, $2=dest.
+# Writes ONLY on a complete archive: returns 0 only if the # AM-LISTS-V1
+# header, the requested section header and the trailing # END all appear, in
+# order. The section name is derived from the dest basename ($ARCH-<name>),
+# so callers need no extra argument.
+_extract_list_section() {
+	_ex_src="$1"
+	_ex_dest="$2"
+	_ex_name="${_ex_dest##*/}"
+	_ex_name="${_ex_name#"$ARCH"-}"
+	_ex_tmp="${_ex_src}.ex.$$"
+	: > "$_ex_tmp" || return 1
+	awk -v want="$_ex_name" '
+		/^# AM-LISTS-V1 / { hdr=1; next }
+		/^# SECTION / { sec=$3; if (sec == want) saw=1; next }
+		/^# END$/ { if (saw) complete=1; sec=""; next }
+		{ if (hdr && sec == want) print }
+		END { exit !(hdr && complete) }
+	' "$_ex_src" > "$_ex_tmp"
+	_ex_rc=$?
+	if [ "$_ex_rc" -eq 0 ] && [ -s "$_ex_tmp" ]; then
+		cat "$_ex_tmp" > "$_ex_dest"; _ex_rc=$?
+	fi
+	[ "$_ex_rc" -eq 0 ] || : > "$_ex_dest"
+	rm -f "$_ex_tmp"
+	return "$_ex_rc"
+}
+
 # Download files
 _use_online_downloader() {
 	if command -v curl >/dev/null 2>&1; then
@@ -1026,8 +1131,14 @@ available_options="about add apikey backup clean clone config disable downgrade 
 	-ias --launcher --less --lock --markdown --pkg --portable --reset --rollback --disable-sandbox --reinstall --relocate --sandbox --system --translate --undo --unlock --user $third_party_flags"
 
 _completion_lists() {
-	# Remove existing lists and download new ones
-	_use_online_reading_tool "$APPSLISTDB" 2>/dev/null | grep "^◆" > "$AMDATADIR/$ARCH-apps"
+	# Remove existing lists and download new ones. Combined archive is only
+	# valid on the default upstream URL; a custom APPSLISTDB (env/newrepo)
+	# must never derive a combined URL from it.
+	case "$APPSLISTDB" in
+		"$AMREPO"/programs/"$ARCH"-apps) _combined_url="$AMREPO/programs/$ARCH-lists" ;;
+		*) _combined_url="" ;;
+	esac
+	_fetch_apps_list "$APPSLISTDB" "$AMDATADIR/$ARCH-apps" "$_combined_url"
 	awk -v FS="(◆ | : )" '{print $2}' <"$AMDATADIR"/"$ARCH"-apps > "$AMDATADIR"/list
 	_completion_list_third_party
 	# Append options to the list
@@ -2024,12 +2135,20 @@ _sync_installation_scripts() {
 
 _sync_appimages_list() {
 	APPIMAGES_LIST="${APPIMAGES_LIST:-$AMREPO/programs/$ARCH-appimages}"
-	_use_online_reading_tool "$APPIMAGES_LIST" 2>/dev/null | grep "^◆" > "$AMDATADIR/$ARCH-appimages"
+	case "$APPIMAGES_LIST" in
+		"$AMREPO"/programs/"$ARCH"-appimages) _combined_url="$AMREPO/programs/$ARCH-lists" ;;
+		*) _combined_url="" ;;
+	esac
+	_fetch_apps_list "$APPIMAGES_LIST" "$AMDATADIR/$ARCH-appimages" "$_combined_url"
 }
 
 _sync_portable_list() {
 	PORTABLE_LIST="${PORTABLE_LIST:-$AMREPO/programs/$ARCH-portable}"
-	_use_online_reading_tool "$PORTABLE_LIST" 2>/dev/null | grep "^◆" > "$AMDATADIR/$ARCH-portable"
+	case "$PORTABLE_LIST" in
+		"$AMREPO"/programs/"$ARCH"-portable) _combined_url="$AMREPO/programs/$ARCH-lists" ;;
+		*) _combined_url="" ;;
+	esac
+	_fetch_apps_list "$PORTABLE_LIST" "$AMDATADIR/$ARCH-portable" "$_combined_url"
 }
 
 _sync_databases() {
