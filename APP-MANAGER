@@ -246,17 +246,28 @@ _use_online_reading_tool() {
 # itself, so only the in-process `combined` cache can ever outlive its trap.
 _am_list_tmpdir() {
 	[ -n "${_AM_LIST_TMPDIR:-}" ] && [ -d "$_AM_LIST_TMPDIR" ] && return 0
-	# Sweep orphaned dirs: dead-PID dirs immediately, others after 60 min.
+	# Sweep orphaned dirs: dead-PID dirs immediately; pid-less dirs after
+	# 60 min. A dir whose PID is alive is NEVER swept, however old (e.g. an
+	# `am -l` parked in less) - recovery is automatic via the trap/sweep.
+	# Age test is portable (`test -ot` against a touch-dated marker; GNU
+	# `date -d` / BSD `date -v` for the stamp) - `find -mmin` is GNU-only.
+	_sd_ref=""
+	_sd_stamp=$(date -d '60 minutes ago' '+%Y%m%d%H%M.%S' 2>/dev/null || date -v-60M '+%Y%m%d%H%M.%S' 2>/dev/null)
+	if [ -n "$_sd_stamp" ]; then
+		_sd_ref=$(mktemp "${TMPDIR:-/tmp}/am-sweep-ref.XXXXXX" 2>/dev/null)
+		[ -n "$_sd_ref" ] && touch -t "$_sd_stamp" "$_sd_ref" 2>/dev/null || _sd_ref=""
+	fi
 	for _sd in "${TMPDIR:-/tmp}"/am-lists.*; do
 		[ -d "$_sd" ] || continue
 		_sd_pid=""
 		[ -f "$_sd/.pid" ] && _sd_pid=$(cat "$_sd/.pid" 2>/dev/null)
-		if [ -n "$_sd_pid" ] && ! kill -0 "$_sd_pid" 2>/dev/null; then
-			rm -rf "$_sd"
-		elif [ -n "$(find "$_sd" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+		if [ -n "$_sd_pid" ]; then
+			kill -0 "$_sd_pid" 2>/dev/null || rm -rf "$_sd"
+		elif [ -n "$_sd_ref" ] && [ "$_sd" -ot "$_sd_ref" ]; then
 			rm -rf "$_sd"
 		fi
 	done
+	[ -n "$_sd_ref" ] && rm -f "$_sd_ref"
 	_AM_LIST_TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/am-lists.XXXXXX" 2>/dev/null) || return 1
 	printf '%s\n' "$$" > "$_AM_LIST_TMPDIR/.pid" 2>/dev/null || true
 	# NB: `trap -p EXIT` exits 0 even with no trap set (bash 5.x), so test
@@ -368,18 +379,25 @@ _fetch_plain_atomic() {
 	_fp_dest="$2"
 	_fp_dir=$(dirname "$_fp_dest")
 	_fp_tmp=$(mktemp "$_fp_dir/.amtmp.XXXXXX" 2>/dev/null)
+	_fp_cross=""
 	if [ -z "$_fp_tmp" ]; then
-		# Dest dir unwritable/missing: legacy direct stream, best effort.
-		# Validate via the scratch body when available so an HTML 200 cannot
-		# wipe dest even here; otherwise stream as before.
-		if [ -n "${_AM_LIST_TMPDIR:-}" ] && [ -d "$_AM_LIST_TMPDIR" ]; then
-			_use_online_reading_tool "$_fp_url" > "$_AM_LIST_TMPDIR/body" 2>/dev/null &&
-				_body_is_list_or_empty "$_AM_LIST_TMPDIR/body" &&
-				grep "^◆" "$_AM_LIST_TMPDIR/body" > "$_fp_dest" 2>/dev/null || true
-			[ -f "$_fp_dest" ] && return 0 || return 1
+		# Dest dir cannot take a temp (unwritable): stage elsewhere and copy
+		# over dest only after validation - never stream-truncate dest, or a
+		# captive-portal HTML 200 would wipe a good list. Candidates, in
+		# order: $AMCACHEDIR, then the private scratch dir (created lazily,
+		# only on this rare branch). No candidate -> fail, dest untouched.
+		if [ -n "${AMCACHEDIR:-}" ] && [ -d "$AMCACHEDIR" ]; then
+			_fp_tmp=$(mktemp "$AMCACHEDIR/.amtmp.XXXXXX" 2>/dev/null)
 		fi
-		_use_online_reading_tool "$_fp_url" 2>/dev/null | grep "^◆" > "$_fp_dest"
-		[ -f "$_fp_dest" ] && return 0 || return 1
+		if [ -z "$_fp_tmp" ] && _am_list_tmpdir; then
+			_fp_tmp="$_AM_LIST_TMPDIR/body"
+			: > "$_fp_tmp" || _fp_tmp=""
+		fi
+		[ -n "$_fp_tmp" ] && _fp_cross=1
+		if [ -z "$_fp_tmp" ]; then
+			[ -f "$_fp_dest" ] || : > "$_fp_dest" 2>/dev/null || true
+			return 1
+		fi
 	fi
 	_fp_body="$_fp_tmp.body"
 	# file:// (local newrepo): curl reports http_code 000 and wget cannot do
@@ -392,7 +410,13 @@ _fetch_plain_atomic() {
 			# with no ◆ lines is not a list - keep the old dest.
 			if cat "$_fp_src" > "$_fp_body" 2>/dev/null && _body_is_list_or_empty "$_fp_body"; then
 				grep "^◆" "$_fp_body" > "$_fp_tmp" 2>/dev/null || true
-				if mv -f "$_fp_tmp" "$_fp_dest"; then
+				_fp_commit=0
+				if [ -n "$_fp_cross" ]; then
+					cat "$_fp_tmp" > "$_fp_dest" 2>/dev/null && _fp_commit=1
+				elif mv -f "$_fp_tmp" "$_fp_dest"; then
+					_fp_commit=1
+				fi
+				if [ "$_fp_commit" -eq 1 ]; then
 					_am_dest_chmod "$_fp_dest"
 					rm -f "$_fp_body"
 					return 0
@@ -426,7 +450,13 @@ _fetch_plain_atomic() {
 		return 1
 	fi
 	grep "^◆" "$_fp_body" > "$_fp_tmp" 2>/dev/null || true
-	if mv -f "$_fp_tmp" "$_fp_dest"; then
+	_fp_commit=0
+	if [ -n "$_fp_cross" ]; then
+		cat "$_fp_tmp" > "$_fp_dest" 2>/dev/null && _fp_commit=1
+	elif mv -f "$_fp_tmp" "$_fp_dest"; then
+		_fp_commit=1
+	fi
+	if [ "$_fp_commit" -eq 1 ]; then
 		_am_dest_chmod "$_fp_dest"
 		_etag_store "$_fp_dest" "$_fp_url" "$_hdr_etag"
 		rm -f "$_fp_body" "$_fp_tmp.hdr"
