@@ -16,21 +16,37 @@ _add() {
 # Write $1.gz and $1.zst next to $1, keeping the plain file (lister and
 # tools/am2pla-site still read it). -n strips gzip's name/mtime so unchanged
 # lists compress to identical bytes instead of churning every run.
+# $2=gz|zst|both picks the artifacts; default both. Per-file lists use zst
+# only: transport gzip (curl --compressed) covers gzip-only clients, so a
+# separate per-file .gz would duplicate it. The combined archive keeps both
+# formats because it is fetched as bytes (curl --compressed cannot produce
+# a zstd stream, and combined .gz is the gzip-only fallback).
 _compress() {
 	[ -f "$1" ] || return
-	gzip -9 -knf "$1"
-	zstd -f -k -q --ultra -22 "$1"
+	case "${2:-both}" in
+		gz)   gzip -9 -knf "$1" ;;
+		zst)  command -v zstd >/dev/null 2>&1 && zstd -f -k -q --ultra -22 "$1" ;;
+		both)
+			gzip -9 -knf "$1"
+			if command -v zstd >/dev/null 2>&1; then
+				zstd -f -k -q --ultra -22 "$1"
+			else
+				printf '%s\n' "WARNING: zstd not found, skipping $1.zst" >&2
+			fi
+			;;
+	esac
 }
 
-# Publish the combined per-arch archive: canonical 4-file site layout in ONE
+# Publish the combined per-arch archive: canonical 3-file site layout in ONE
 # file so zstd's window can exploit the apps≈appimages∪portable duplication
 # (measured 430KB vs 855KB per-file for x86_64). Format (plain text, §-framed):
 #   # AM-LISTS-V1 <arch>
 #   # SECTION apps          ◆ x86_64-apps lines, verbatim
 #   # SECTION appimages     ◆ x86_64-appimages lines, verbatim
 #   # SECTION portable      ◆ x86_64-portable lines, verbatim
-#   # SECTION stats-appimages / stats-portable (x86_64 only; tag suffix kept)
 #   # END
+# The stats-* files are deliberately NOT in here and never compressed: they
+# are plain-only site inputs (tools/am2pla-site fetches them verbatim).
 # Sections are written by direct cat (no sort -u) so a round-trip is
 # byte-identical to the separate files - no line lost, none invented.
 _combined() {
@@ -41,13 +57,9 @@ _combined() {
 		printf '# SECTION apps\n' && cat "$_comb_arch-apps"
 		printf '# SECTION appimages\n' && cat "$_comb_arch-appimages"
 		printf '# SECTION portable\n' && cat "$_comb_arch-portable"
-		if [ "$_comb_arch" = x86_64 ]; then
-			[ -f stats-appimages ] && printf '# SECTION stats-appimages\n' && cat stats-appimages
-			[ -f stats-portable ] && printf '# SECTION stats-portable\n' && cat stats-portable
-		fi
 		printf '# END\n'
 	} > "$_comb_out" || return 1
-	_compress "$_comb_out"
+	_compress "$_comb_out" both
 }
 
 _run_lister() {
@@ -131,10 +143,12 @@ for arch in $DIRS; do
 
 	for type in appimages portable; do
 		if [ -f "$arch-$type" ]; then
-			sort -u "$arch-$type" > list && mv list "$arch-$type" && _compress "$arch-$type"
+			sort -u "$arch-$type" > list && mv list "$arch-$type" && _compress "$arch-$type" zst
 		fi
+		# stats-* stay plain-only (site inputs, see _combined).
 		if [ "$arch" = x86_64 ] && [ -f "stats-$type" ]; then
-			sort -u "stats-$type" > list && mv list "stats-$type" && _compress "stats-$type"
+			sort -u "stats-$type" > list && mv list "stats-$type"
+			rm -f "stats-$type.gz" "stats-$type.zst"
 		fi
 	done
 
@@ -158,7 +172,7 @@ for arch in $DIRS; do
 	fi
 
 	if [ -f "$arch-tmplist" ]; then
-		sort "$arch-tmplist" > "$arch-apps" && _compress "$arch-apps"
+		sort "$arch-tmplist" > "$arch-apps" && _compress "$arch-apps" zst
 	fi
 	rm -f "$arch-tmplist"
 
