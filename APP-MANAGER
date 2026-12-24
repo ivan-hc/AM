@@ -192,10 +192,9 @@ _use_online_check_tool() {
 # e.g. _gh_api_read passes --header "..." here. Byte-exact payloads use
 # _cond_get instead, which never passes --compressed for .zst streams.
 _use_online_reading_tool() {
+	[ $# -gt 0 ] || return 1
 	if command -v curl >/dev/null 2>&1; then
-		# Last argument is the URL; everything before it is options.
-		_rt_url="${!#}"
-		_rt_nargs=$#
+		# Extra caller args (e.g. --header from _gh_api_read) precede the URL.
 		curl -Ls --compressed "$@" 2>/dev/null
 	elif command -v wget >/dev/null 2>&1; then
 		# wget has no --header passthrough used by callers; last arg is URL.
@@ -237,18 +236,29 @@ _use_online_reading_tool() {
 # there is no cross-process/PID-reuse collision and no symlink clobber. A
 # failed mktemp (unwritable TMPDIR) degrades to the streaming plain fetch
 # instead of aborting: callers ignore this function's return code.
-# NOTE on traps: cleanup is CHAINED onto any pre-existing EXIT trap (body
-# extracted from `trap -p EXIT`; skipped when the body contains a single
-# quote, which would corrupt re-quoting), and a stale-dir sweep below bounds
-# the worst case when a later module (install.am) replaces the trap outright.
+# NOTE on traps: cleanup is CHAINED onto any pre-existing EXIT trap whose
+# body re-quotes safely (no embedded single quote; %q-requoting would turn
+# the body into a single command word at exit). When chaining is skipped -
+# or a later module replaces the trap outright - the dir is reclaimed by
+# the next run: each dir records its owner PID in `.pid`, and the sweep
+# below deletes dirs whose PID is dead (immediately) or older than 60 min.
 # Per-fetch scratch (body/headers/list) is also deleted by _fetch_apps_list
 # itself, so only the in-process `combined` cache can ever outlive its trap.
 _am_list_tmpdir() {
 	[ -n "${_AM_LIST_TMPDIR:-}" ] && [ -d "$_AM_LIST_TMPDIR" ] && return 0
-	# Sweep dirs orphaned by a clobbered trap (>60 min old, never a live one
-	# worth keeping: the cache is per-process and re-downloadable).
-	find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'am-lists.*' -type d -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+	# Sweep orphaned dirs: dead-PID dirs immediately, others after 60 min.
+	for _sd in "${TMPDIR:-/tmp}"/am-lists.*; do
+		[ -d "$_sd" ] || continue
+		_sd_pid=""
+		[ -f "$_sd/.pid" ] && _sd_pid=$(cat "$_sd/.pid" 2>/dev/null)
+		if [ -n "$_sd_pid" ] && ! kill -0 "$_sd_pid" 2>/dev/null; then
+			rm -rf "$_sd"
+		elif [ -n "$(find "$_sd" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+			rm -rf "$_sd"
+		fi
+	done
 	_AM_LIST_TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/am-lists.XXXXXX" 2>/dev/null) || return 1
+	printf '%s\n' "$$" > "$_AM_LIST_TMPDIR/.pid" 2>/dev/null || true
 	# NB: `trap -p EXIT` exits 0 even with no trap set (bash 5.x), so test
 	# for non-empty OUTPUT, not the exit status.
 	_am_prev_trap=$(trap -p EXIT 2>/dev/null)
@@ -272,7 +282,7 @@ _am_list_cleanup() {
 # the dir holds at most the cache even if the EXIT trap is later clobbered.
 _am_list_scratch_clean() {
 	[ -n "${_AM_LIST_TMPDIR:-}" ] || return 0
-	rm -f "$_AM_LIST_TMPDIR/body" "$_AM_LIST_TMPDIR/headers" "$_AM_LIST_TMPDIR/list" "$_AM_LIST_TMPDIR/list.keep" "$_AM_LIST_TMPDIR/section" "$_AM_LIST_TMPDIR/deststage"
+	rm -f "$_AM_LIST_TMPDIR/body" "$_AM_LIST_TMPDIR/headers" "$_AM_LIST_TMPDIR/list" "$_AM_LIST_TMPDIR/section" "$_AM_LIST_TMPDIR/deststage"
 }
 
 # mktemp files are 0600; installed lists should carry the normal creation
@@ -339,6 +349,16 @@ _cond_get() {
 	return 1
 }
 
+# A fetched body counts as a list iff it is 0 bytes (legitimately empty
+# list) or contains at least one ◆ line. A non-empty 200 body with no ◆
+# lines (proxy error page, captive portal, truncated header) is NOT a list:
+# treating it as an empty list would wipe a good dest and cache the bogus
+# ETag, keeping the empty file on every later 304. $1=file -> rc0 accept.
+_body_is_list_or_empty() {
+	[ ! -s "$1" ] && return 0
+	grep -q "^◆" "$1" 2>/dev/null
+}
+
 # Plain-only fetch with ETag reuse + atomic replace. Used for non-canonical
 # URLs (dev/newrepo/file:// mirrors) and when the scratch dir is unavailable.
 # $1=url $2=dest. Keeps the old dest on any failure (creates it empty only if
@@ -350,6 +370,14 @@ _fetch_plain_atomic() {
 	_fp_tmp=$(mktemp "$_fp_dir/.amtmp.XXXXXX" 2>/dev/null)
 	if [ -z "$_fp_tmp" ]; then
 		# Dest dir unwritable/missing: legacy direct stream, best effort.
+		# Validate via the scratch body when available so an HTML 200 cannot
+		# wipe dest even here; otherwise stream as before.
+		if [ -n "${_AM_LIST_TMPDIR:-}" ] && [ -d "$_AM_LIST_TMPDIR" ]; then
+			_use_online_reading_tool "$_fp_url" > "$_AM_LIST_TMPDIR/body" 2>/dev/null &&
+				_body_is_list_or_empty "$_AM_LIST_TMPDIR/body" &&
+				grep "^◆" "$_AM_LIST_TMPDIR/body" > "$_fp_dest" 2>/dev/null || true
+			[ -f "$_fp_dest" ] && return 0 || return 1
+		fi
 		_use_online_reading_tool "$_fp_url" 2>/dev/null | grep "^◆" > "$_fp_dest"
 		[ -f "$_fp_dest" ] && return 0 || return 1
 	fi
@@ -360,8 +388,9 @@ _fetch_plain_atomic() {
 		file://*)
 			_fp_src="${_fp_url#file://}"
 			case "$_fp_src" in localhost/*) _fp_src="/${_fp_src#localhost/}" ;; esac
-			# Empty source is a legitimate empty list (grep rc 1, file empty).
-			if cat "$_fp_src" > "$_fp_body" 2>/dev/null; then
+			# Empty source is a legitimate empty list; a non-empty source
+			# with no ◆ lines is not a list - keep the old dest.
+			if cat "$_fp_src" > "$_fp_body" 2>/dev/null && _body_is_list_or_empty "$_fp_body"; then
 				grep "^◆" "$_fp_body" > "$_fp_tmp" 2>/dev/null || true
 				if mv -f "$_fp_tmp" "$_fp_dest"; then
 					_am_dest_chmod "$_fp_dest"
@@ -388,9 +417,10 @@ _fetch_plain_atomic() {
 		_cond_get "$_fp_url" "" 1 "$_fp_body" "$_fp_tmp.hdr"
 		_fp_rc=$?
 	fi
-	# Empty list (200 with no ◆ lines) is legitimate success, like an empty
-	# combined section: grep rc 1 + empty output still installs (dest empty).
-	if [ "$_fp_rc" -ne 0 ]; then
+	# Empty list (0-byte 200 body) is legitimate success; a non-empty body
+	# with no ◆ lines is rejected (proxy/captive-portal page) - old dest kept,
+	# ETag NOT stored, so the next run retries instead of 304-keeping empty.
+	if [ "$_fp_rc" -ne 0 ] || ! _body_is_list_or_empty "$_fp_body"; then
 		rm -f "$_fp_body" "$_fp_tmp.hdr" "$_fp_tmp"
 		[ -f "$_fp_dest" ] || : > "$_fp_dest" 2>/dev/null || true
 		return 1
@@ -410,20 +440,27 @@ _fetch_apps_list() {
 	_list_url="$1"
 	_list_dest="$2"
 	_list_combined_url="$3"
-	_list_tmpdir_ok=""
-	_am_list_tmpdir && _list_tmpdir_ok=1
-	_list_tmp="${_AM_LIST_TMPDIR:-}/list"
 	_list_ok=""
-	# Upstream gate: ALL compressed probes require the canonical repo AND a
-	# canonical programs URL ($1 under $AM_CANONICAL_REPO/programs/). Anything
-	# else (dev, third-party newrepo, file://, env override to a mirror)
-	# fetches the plain URL exactly once. The combined hint ($3) is optional
-	# within the gate: canonical-without-combined still gets per-file zstd.
+	# Upstream gate FIRST, before any scratch setup: ALL compressed probes
+	# require the canonical repo AND a canonical programs URL ($1 under
+	# $AM_CANONICAL_REPO/programs/). Anything else (dev, third-party newrepo,
+	# file://, env override to a mirror) fetches plain exactly once via
+	# _fetch_plain_atomic, which needs no scratch dir - so non-canonical
+	# fetches never pay the /tmp sweep, mktemp, or trap hook. The combined
+	# hint ($3) is optional within the gate: canonical-without-combined
+	# still gets per-file zstd.
 	_list_canon="${AM_CANONICAL_REPO:-https://raw.githubusercontent.com/ivan-hc/AM/main}"
 	case "$AMREPO" in "$_list_canon") ;; *) _list_canon="" ;; esac
 	case "$_list_url" in "$_list_canon"/programs/*) ;; *) _list_canon="" ;; esac
 	case "$_list_url" in file://*) _list_canon="" ;; esac
-	if [ -z "$_list_canon" ] || [ -z "$_list_tmpdir_ok" ]; then
+	if [ -z "$_list_canon" ]; then
+		_fetch_plain_atomic "$_list_url" "$_list_dest"
+		return $?
+	fi
+	_list_tmpdir_ok=""
+	_am_list_tmpdir && _list_tmpdir_ok=1
+	_list_tmp="${_AM_LIST_TMPDIR:-}/list"
+	if [ -z "$_list_tmpdir_ok" ]; then
 		_fetch_plain_atomic "$_list_url" "$_list_dest"
 		return $?
 	fi
@@ -437,7 +474,7 @@ _fetch_apps_list() {
 	if [ -z "$_list_desttmp" ]; then
 		_list_desttmp="$_AM_LIST_TMPDIR/deststage"
 		_list_staged=1
-		: > "$_list_desttmp" || _list_desttmp="$_list_dest"
+		: > "$_list_desttmp" || { _list_desttmp="$_list_dest"; _list_staged=""; }
 	fi
 	_list_section="${_list_dest##*/}"
 	_list_section="${_list_section#"$ARCH"-}"
@@ -451,6 +488,10 @@ _fetch_apps_list() {
 	# it can only ever hold THIS process's successful download. The winning
 	# (url,etag) is remembered in-process (_am_comb_url/_am_comb_etag) so the
 	# later sections store the archive validator, not a per-file one.
+	# Warm path: a combined 304 also leaves no cache file to reuse, so the
+	# 304 (url,etag) is memoised (_am_comb304_*) - later sections in this
+	# process whose stored validator matches are kept with NO request at all
+	# (a missing dest still refetches, since there are no bytes to split).
 	_list_cache="${_AM_LIST_TMPDIR}/combined"
 	_list_body="${_AM_LIST_TMPDIR}/body"
 	_list_hdr="${_AM_LIST_TMPDIR}/headers"
@@ -468,6 +509,13 @@ _fetch_apps_list() {
 					_list_win_url="${_am_comb_url:-}"
 					_list_win_etag="${_am_comb_etag:-}"
 				fi
+			fi
+			# Warm memo: an earlier section in this process already got a
+			# combined 304 for exactly the validator this dest stores.
+			if [ -z "$_list_ok" ] && [ -f "$_list_dest" ] && [ -n "${_am_comb304_etag:-}" ] &&
+				[ "$_list_saved_url" = "${_am_comb304_url:-}" ] && [ "$_list_saved_etag" = "$_am_comb304_etag" ]; then
+				_list_ok=1
+				_list_keep=1
 			fi
 			# No combined-plain rung: the plain archive (2.82MB) duplicates what
 			# per-file plain + transport gzip already covers; only .zst/.gz
@@ -487,7 +535,13 @@ _fetch_apps_list() {
 				if [ "$_list_crc" -eq 2 ]; then
 					# 304: archive unchanged. Keep dest if it exists; if dest
 					# was deleted since, re-fetch this rung unconditionally.
+					# Memoise for later sections (see above) - only when a
+					# validator was actually sent and matched.
 					if [ -f "$_list_dest" ]; then
+						if [ -n "$_list_try_etag" ]; then
+							_am_comb304_url="$_list_try_url"
+							_am_comb304_etag="$_list_try_etag"
+						fi
 						_list_ok=1
 						_list_keep=1
 						break
@@ -526,11 +580,10 @@ _fetch_apps_list() {
 				_list_ok=1
 				_list_keep=1
 			elif [ "$_list_crc" -eq 0 ]; then
-				# A successfully decompressed EMPTY stream is a legitimate
-				# empty list (lister emits empty sublists uncompressed, so
-				# their .zst 404s first - but a real empty .zst must not be
-				# rejected by a ◆ requirement). exit status decides.
-				if zstd -dcq "$_list_body" > "$_list_tmp" 2>/dev/null; then
+				# Decompressor exit decides completeness; then the decoded
+				# stream must be empty (legitimate empty list) or carry ◆
+				# lines - a non-empty stream with none is not a list.
+				if zstd -dcq "$_list_body" > "$_list_tmp" 2>/dev/null && _body_is_list_or_empty "$_list_tmp"; then
 					grep "^◆" "$_list_tmp" > "$_list_desttmp" || true
 					_list_ok=1
 					_list_win_url="${_list_url}.zst"
@@ -548,7 +601,7 @@ _fetch_apps_list() {
 			if [ "$_list_crc" -eq 2 ] && [ -f "$_list_dest" ]; then
 				_list_ok=1
 				_list_keep=1
-			elif [ "$_list_crc" -eq 0 ]; then
+			elif [ "$_list_crc" -eq 0 ] && _body_is_list_or_empty "$_list_body"; then
 				# Empty plain body is a legitimate empty list (see above).
 				grep "^◆" "$_list_body" > "$_list_desttmp" 2>/dev/null || true
 				_list_ok=1
