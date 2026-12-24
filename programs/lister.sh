@@ -49,6 +49,9 @@ _compress() {
 # are plain-only site inputs (tools/am2pla-site fetches them verbatim).
 # Sections are written by direct cat (no sort -u) so a round-trip is
 # byte-identical to the separate files - no line lost, none invented.
+# Only the .gz/.zst artifacts are published: the plain archive (2.8MB) is
+# build scratch, deleted after compression - clients without zstd/gzip use
+# per-file plain (transport-compressed), never combined plain.
 _combined() {
 	_comb_arch="$1"
 	_comb_out="$2"
@@ -60,6 +63,7 @@ _combined() {
 		printf '# END\n'
 	} > "$_comb_out" || return 1
 	_compress "$_comb_out" both
+	rm -f "$_comb_out"
 }
 
 _run_lister() {
@@ -178,6 +182,7 @@ for arch in $DIRS; do
 
 	# Combined archive needs the final sorted appimages/portable/apps on disk.
 	# Missing sublists (empty arch) degrade to empty sections, never abort.
+	[ -f "$arch-apps" ] || : > "$arch-apps"
 	[ -f "$arch-appimages" ] || : > "$arch-appimages"
 	[ -f "$arch-portable" ] || : > "$arch-portable"
 	_combined "$arch" "$arch-lists"

@@ -193,7 +193,13 @@ _install_exec_installation_script() {
 				fi
 			done
 		fi
-		trap '$SUDOCMD chmod u+w "$CACHEDIR"/AMCACHEPATH' EXIT INT TERM
+		# Chain the list-scratch cleanup (if a fetch already ran) instead of
+		# clobbering its EXIT trap - otherwise its /tmpscratch dir leaks.
+		if declare -F _am_list_cleanup >/dev/null 2>&1; then
+			trap '$SUDOCMD chmod u+w "$CACHEDIR"/AMCACHEPATH; _am_list_cleanup' EXIT INT TERM
+		else
+			trap '$SUDOCMD chmod u+w "$CACHEDIR"/AMCACHEPATH' EXIT INT TERM
+		fi
 		$SUDOCMD PATH="$PATH" ./"$arg"
 	else
 		$SUDOCMD ./"$arg"
