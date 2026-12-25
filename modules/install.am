@@ -922,7 +922,13 @@ _reinstall_launcher() {
 						if [ "$(echo "$original_desktop_files" | wc -l)" = 1 ]; then
 							# Deterrmine app_id based on the name of the .desktop file
 							app_id=$(echo "$original_desktop_files" | sed "s/\.desktop$//g")
-							_reinstall_launcher_backup_and_compare
+							if [ -n "$pure_arg" ]; then
+								if ! grep -q "^StartupWMClass" "$LAUNCHERS_PATH"/"$launcher_name"; then
+									$SUDOCMD sed -i "/^\[Desktop Entry\]/a\StartupWMClass=$app_id" "$LAUNCHERS_PATH"/"$launcher_name"
+								fi
+							else
+								_reinstall_launcher_backup_and_compare
+							fi
 						fi
 					fi
 					kill "$APP_PID" 2>/dev/null
@@ -1366,6 +1372,8 @@ case "$1" in
 					fi
 				fi
 			fi
+			# Fix StartupWMClass if missing
+			_reinstall_launcher
 			# Detect AppImages with FUSE2 dependency
 			if [ -f "$APPSPATH/$pure_arg/$pure_arg" ] && head -c10 "$APPSPATH/$pure_arg/$pure_arg" 2>/dev/null | grep -qa '^.ELF....AI$' && head -c1000000 "$APPSPATH/$pure_arg/$pure_arg" 2>/dev/null | grep -qa 'AppImages require FUSE to run'; then
 				_use_env "$pure_arg"
