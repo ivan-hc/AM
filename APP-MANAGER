@@ -10,6 +10,12 @@ AMREPO="https://raw.githubusercontent.com/ivan-hc/AM/main"
 # value an override cannot widen. (Default flags stay at the canonical value;
 # if a future override changes AMREPO this flag correctly goes false.)
 AM_CANONICAL_REPO="https://raw.githubusercontent.com/ivan-hc/AM/main"
+# Compressed artifacts live on the orphan `compressed-lists` branch (single
+# force-pushed commit) so multi-MB blobs never accumulate in main's history.
+# Plain lists stay on main; only .zst/.gz probes + the combined archive use
+# this base. NOTE: ETag files recorded against the old main URLs simply miss
+# once (full refetch) after this switch.
+AM_COMPRESSED_BASE="https://raw.githubusercontent.com/ivan-hc/AM/compressed-lists"
 
 # Determine the name of this script and its working directory
 export REALDIR="$PWD"
@@ -251,13 +257,19 @@ _am_list_tmpdir() {
 	# `am -l` parked in less) - recovery is automatic via the trap/sweep.
 	# Age test is portable (`test -ot` against a touch-dated marker; GNU
 	# `date -d` / BSD `date -v` for the stamp) - `find -mmin` is GNU-only.
+	# Root is per-user (${TMPDIR}/am-lists-$USER, mkdir -p'd, 0700) so the
+	# sweep never touches other users' names in a shared /tmp.
+	_sd_root="${TMPDIR:-/tmp}/am-lists-${USER:-$(id -un 2>/dev/null || echo unknown)}"
+	mkdir -p "$_sd_root" 2>/dev/null || _sd_root="${TMPDIR:-/tmp}"
+	chmod 700 "$_sd_root" 2>/dev/null || true
 	_sd_ref=""
 	_sd_stamp=$(date -d '60 minutes ago' '+%Y%m%d%H%M.%S' 2>/dev/null || date -v-60M '+%Y%m%d%H%M.%S' 2>/dev/null)
 	if [ -n "$_sd_stamp" ]; then
-		_sd_ref=$(mktemp "${TMPDIR:-/tmp}/am-sweep-ref.XXXXXX" 2>/dev/null)
+		_sd_ref=$(mktemp "$_sd_root/.sweep-ref.XXXXXX" 2>/dev/null || mktemp "${TMPDIR:-/tmp}/am-sweep-ref.XXXXXX" 2>/dev/null)
 		[ -n "$_sd_ref" ] && touch -t "$_sd_stamp" "$_sd_ref" 2>/dev/null || _sd_ref=""
 	fi
-	for _sd in "${TMPDIR:-/tmp}"/am-lists.*; do
+	_AM_LIST_TMPDIR=""
+	for _sd in "$_sd_root"/am-lists.* "${TMPDIR:-/tmp}"/am-lists.*; do
 		[ -d "$_sd" ] || continue
 		_sd_pid=""
 		[ -f "$_sd/.pid" ] && _sd_pid=$(cat "$_sd/.pid" 2>/dev/null)
@@ -268,7 +280,7 @@ _am_list_tmpdir() {
 		fi
 	done
 	[ -n "$_sd_ref" ] && rm -f "$_sd_ref"
-	_AM_LIST_TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/am-lists.XXXXXX" 2>/dev/null) || return 1
+	_AM_LIST_TMPDIR=$(mktemp -d "$_sd_root/am-lists.XXXXXX" 2>/dev/null || mktemp -d "${TMPDIR:-/tmp}/am-lists.XXXXXX" 2>/dev/null) || return 1
 	printf '%s\n' "$$" > "$_AM_LIST_TMPDIR/.pid" 2>/dev/null || true
 	# NB: `trap -p EXIT` exits 0 even with no trap set (bash 5.x), so test
 	# for non-empty OUTPUT, not the exit status.
@@ -418,7 +430,7 @@ _fetch_plain_atomic() {
 				fi
 				if [ "$_fp_commit" -eq 1 ]; then
 					_am_dest_chmod "$_fp_dest"
-					rm -f "$_fp_body"
+					rm -f "$_fp_body" "$_fp_tmp"
 					return 0
 				fi
 			fi
@@ -459,7 +471,7 @@ _fetch_plain_atomic() {
 	if [ "$_fp_commit" -eq 1 ]; then
 		_am_dest_chmod "$_fp_dest"
 		_etag_store "$_fp_dest" "$_fp_url" "$_hdr_etag"
-		rm -f "$_fp_body" "$_fp_tmp.hdr"
+		rm -f "$_fp_body" "$_fp_tmp.hdr" "$_fp_tmp"
 		return 0
 	fi
 	rm -f "$_fp_body" "$_fp_tmp.hdr" "$_fp_tmp"
@@ -483,6 +495,14 @@ _fetch_apps_list() {
 	case "$AMREPO" in "$_list_canon") ;; *) _list_canon="" ;; esac
 	case "$_list_url" in "$_list_canon"/programs/*) ;; *) _list_canon="" ;; esac
 	case "$_list_url" in file://*) _list_canon="" ;; esac
+	# Compressed rungs live on the orphan branch; plain stays on $1 (main).
+	_list_compbase="${AM_COMPRESSED_BASE:-https://raw.githubusercontent.com/ivan-hc/AM/compressed-lists}"
+	_list_comp_url="$_list_compbase/${_list_url##*/}"
+	_list_combined_eff=""
+	case "${_list_combined_url:-}" in
+		"") ;;
+		*) _list_combined_eff="$_list_compbase/${_list_combined_url##*/}" ;;
+	esac
 	if [ -z "$_list_canon" ]; then
 		_fetch_plain_atomic "$_list_url" "$_list_dest"
 		return $?
@@ -526,7 +546,7 @@ _fetch_apps_list() {
 	_list_body="${_AM_LIST_TMPDIR}/body"
 	_list_hdr="${_AM_LIST_TMPDIR}/headers"
 	_list_keep=""
-	case "${_list_combined_url:-}" in
+	case "${_list_combined_eff:-}" in
 		""|file://*)
 			:
 			;;
@@ -553,9 +573,9 @@ _fetch_apps_list() {
 			for _list_fmt in zst gz; do
 				[ -n "$_list_ok" ] && break
 				case "$_list_fmt" in
-					zst)   _list_try_url="${_list_combined_url}.zst"; _list_try_comp=0
+					zst)   _list_try_url="${_list_combined_eff}.zst"; _list_try_comp=0
 						command -v zstd >/dev/null 2>&1 || continue ;;
-					gz)    _list_try_url="${_list_combined_url}.gz"; _list_try_comp=0
+					gz)    _list_try_url="${_list_combined_eff}.gz"; _list_try_comp=0
 						command -v gzip >/dev/null 2>&1 || continue ;;
 				esac
 				_list_try_etag=""
@@ -603,8 +623,8 @@ _fetch_apps_list() {
 		# status decides (truncated streams emit partial output, exit != 0).
 		if command -v zstd >/dev/null 2>&1; then
 			_list_try_etag=""
-			[ "$_list_saved_url" = "${_list_url}.zst" ] && _list_try_etag="$_list_saved_etag"
-			_cond_get "${_list_url}.zst" "$_list_try_etag" 0 "$_list_body" "$_list_hdr"
+			[ "$_list_saved_url" = "${_list_comp_url}.zst" ] && _list_try_etag="$_list_saved_etag"
+			_cond_get "${_list_comp_url}.zst" "$_list_try_etag" 0 "$_list_body" "$_list_hdr"
 			_list_crc=$?
 			if [ "$_list_crc" -eq 2 ] && [ -f "$_list_dest" ]; then
 				_list_ok=1
@@ -616,7 +636,7 @@ _fetch_apps_list() {
 				if zstd -dcq "$_list_body" > "$_list_tmp" 2>/dev/null && _body_is_list_or_empty "$_list_tmp"; then
 					grep "^◆" "$_list_tmp" > "$_list_desttmp" || true
 					_list_ok=1
-					_list_win_url="${_list_url}.zst"
+					_list_win_url="${_list_comp_url}.zst"
 					_list_win_etag="$_hdr_etag"
 				fi
 			fi
@@ -1556,7 +1576,7 @@ _completion_lists() {
 	# a hint here: _fetch_apps_list enforces AM_CANONICAL_REPO itself (the
 	# $AMREPO pattern below also matches newrepo/dev, which fetch plain-only).
 	case "$APPSLISTDB" in
-		"${AM_CANONICAL_REPO:-https://raw.githubusercontent.com/ivan-hc/AM/main}"/programs/"$ARCH"-apps) _combined_url="${AM_CANONICAL_REPO:-https://raw.githubusercontent.com/ivan-hc/AM/main}/programs/$ARCH-lists" ;;
+		"${AM_CANONICAL_REPO:-https://raw.githubusercontent.com/ivan-hc/AM/main}"/programs/"$ARCH"-apps) _combined_url="${AM_COMPRESSED_BASE:-https://raw.githubusercontent.com/ivan-hc/AM/compressed-lists}/$ARCH-lists" ;;
 		*) _combined_url="" ;;
 	esac
 	_fetch_apps_list "$APPSLISTDB" "$AMDATADIR/$ARCH-apps" "$_combined_url"
@@ -2557,7 +2577,7 @@ _sync_installation_scripts() {
 _sync_appimages_list() {
 	APPIMAGES_LIST="${APPIMAGES_LIST:-$AMREPO/programs/$ARCH-appimages}"
 	case "$APPIMAGES_LIST" in
-		"${AM_CANONICAL_REPO:-https://raw.githubusercontent.com/ivan-hc/AM/main}"/programs/"$ARCH"-appimages) _combined_url="${AM_CANONICAL_REPO:-https://raw.githubusercontent.com/ivan-hc/AM/main}/programs/$ARCH-lists" ;;
+		"${AM_CANONICAL_REPO:-https://raw.githubusercontent.com/ivan-hc/AM/main}"/programs/"$ARCH"-appimages) _combined_url="${AM_COMPRESSED_BASE:-https://raw.githubusercontent.com/ivan-hc/AM/compressed-lists}/$ARCH-lists" ;;
 		*) _combined_url="" ;;
 	esac
 	_fetch_apps_list "$APPIMAGES_LIST" "$AMDATADIR/$ARCH-appimages" "$_combined_url"
@@ -2566,7 +2586,7 @@ _sync_appimages_list() {
 _sync_portable_list() {
 	PORTABLE_LIST="${PORTABLE_LIST:-$AMREPO/programs/$ARCH-portable}"
 	case "$PORTABLE_LIST" in
-		"${AM_CANONICAL_REPO:-https://raw.githubusercontent.com/ivan-hc/AM/main}"/programs/"$ARCH"-portable) _combined_url="${AM_CANONICAL_REPO:-https://raw.githubusercontent.com/ivan-hc/AM/main}/programs/$ARCH-lists" ;;
+		"${AM_CANONICAL_REPO:-https://raw.githubusercontent.com/ivan-hc/AM/main}"/programs/"$ARCH"-portable) _combined_url="${AM_COMPRESSED_BASE:-https://raw.githubusercontent.com/ivan-hc/AM/compressed-lists}/$ARCH-lists" ;;
 		*) _combined_url="" ;;
 	esac
 	_fetch_apps_list "$PORTABLE_LIST" "$AMDATADIR/$ARCH-portable" "$_combined_url"

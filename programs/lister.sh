@@ -25,13 +25,23 @@ _compress() {
 	[ -f "$1" ] || return
 	case "${2:-both}" in
 		gz)   gzip -9 -knf "$1" ;;
-		zst)  command -v zstd >/dev/null 2>&1 && zstd -f -k -q --ultra -22 "$1" ;;
+		zst)
+			# No zstd here: delete any stale .zst so clients fall back to
+			# plain instead of fetching last run's list (tried first).
+			if command -v zstd >/dev/null 2>&1; then
+				zstd -f -k -q --ultra -22 "$1"
+			else
+				rm -f "$1.zst"
+				printf '%s\n' "WARNING: zstd not found, removed stale $1.zst" >&2
+			fi
+			;;
 		both)
 			gzip -9 -knf "$1"
 			if command -v zstd >/dev/null 2>&1; then
 				zstd -f -k -q --ultra -22 "$1"
 			else
-				printf '%s\n' "WARNING: zstd not found, skipping $1.zst" >&2
+				rm -f "$1.zst"
+				printf '%s\n' "WARNING: zstd not found, removed stale $1.zst" >&2
 			fi
 			;;
 	esac
