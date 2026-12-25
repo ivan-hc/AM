@@ -810,8 +810,10 @@ _pretty_list_compat() {
 
 #functions to create and handle lists
 _list() {
-	# Check if github.com is online, if not, the function will read the offline list
-	_online_check_tool && _completion_lists
+	# Refresh lists in-place (the fetch itself is the online check now: a
+	# conditional GET is one round trip, and a failed fetch keeps the
+	# existing dest - so offline simply reads the cached lists as before).
+	_completion_lists
 	# Check the number of installed apps and libraries
 	_determine_args
 	LIBNUMBER=$(grep -q "usr/local/lib" "$APPSPATH"/*/remove 2>/dev/null | wc -l | sed 's/ //g')
@@ -972,7 +974,7 @@ case "$1" in
 			printf "%b\n %b\n%b\n" "$DIVIDING_LINE" "$SUBJECT" "$DIVIDING_LINE"
 			;;
 		'--all')
-			_online_check_tool && _sync_databases 1>/dev/null
+			_sync_databases 1>/dev/null
 			_list
 			SUBJECT=$(echo $"$AVAILABLE_TOTAL_APPS_NUMBER programs available in all supported databases")
 			LIST=$(sort -u "$AMDATADIR"/"$ARCH"-* | grep "^◆ .*$" 2>/dev/null | _pretty_list)
@@ -980,7 +982,7 @@ case "$1" in
 			printf "%b\n %b\n%b\n" "$DIVIDING_LINE" "$SUBJECT" "$DIVIDING_LINE"
 			;;
 		'--appimages')
-			_online_check_tool && _sync_appimages_list
+			_sync_appimages_list
 			_list
 			SUBJECT=$(echo $"$AVAILABLE_APPIMAGES_NUMBER AppImages available in the \"AM\" database")
 			LIST=$(sort -u "$AMDATADIR"/"$ARCH"-appimages | grep "^◆ .*$" 2>/dev/null | _pretty_list)
@@ -988,7 +990,7 @@ case "$1" in
 			printf "%b\n %b\n%b\n" "$DIVIDING_LINE" "$SUBJECT" "$DIVIDING_LINE"
 			;;
 		'--portable')
-			_online_check_tool && _sync_portable_list
+			_sync_portable_list
 			_list
 			SUBJECT=$(echo $"$AVAILABLE_PORTABLE_NUMBER portable programs available in the \"AM\" database")
 			LIST=$(sort -u "$AMDATADIR"/"$ARCH"-portable | grep "^◆ .*$" 2>/dev/null | _pretty_list)
@@ -1023,7 +1025,7 @@ case "$1" in
 			echo ""
 			exit 1
 		fi
-		_online_check_tool && _completion_lists
+		_completion_lists
 		shift
 		if [ "$1" = --pkg ]; then
 			shift
@@ -1034,19 +1036,18 @@ case "$1" in
 		elif [ "$1" = --all ]; then
 			shift
 			query_all="1"
-			_online_check_tool && _sync_databases 1>/dev/null
+			_sync_databases 1>/dev/null
 			_query_lists "$*"
 			wait
 			sort -u  "$AMDATADIR"/"$ARCH"-* 2>/dev/null | grep "^◆ .*$" 2>/dev/null | _find_no_order "$@" | _pretty_list_compat
 		elif [ "$1" = --appimages ]; then
 			shift
-			_online_check_tool && _sync_appimages_list
+			_sync_appimages_list
 			_query_lists "$*"
 			wait
 			sort -u "$AMDATADIR/$ARCH-appimages" 2>/dev/null | grep "^◆ .*$" 2>/dev/null | _find_no_order "$@" | _pretty_list_compat
 		elif [ "$1" = --portable ]; then
-			shift
-			_online_check_tool && _sync_portable_list
+			_sync_portable_list
 			_query_lists "$*"
 			wait
 			sort -u "$AMDATADIR/$ARCH-portable" 2>/dev/null | grep "^◆ .*$" 2>/dev/null | _find_no_order "$@" | _pretty_list_compat
