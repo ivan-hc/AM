@@ -853,21 +853,23 @@ _reinstall_common() {
 }
 
 _reinstall_launcher() {
+	APPIMAGEFILE4LAUNCHER=""
 	if echo "$argpath" | grep -q "^/opt\|^/var/opt"; then
 		LAUNCHERS_PATH="/usr/local/share/$LAUNCHERS_DIR"
 	else
 		LAUNCHERS_PATH="$DATADIR/$LAUNCHERS_DIR"
 	fi
-	if [ -f "$argpath"/"$arg" ] && grep -Eaoq -m 1 "appimage-extract" "$argpath"/"$arg" || file "$argpath"/"$arg" | grep -q 'static'; then
+	APPIMAGEFILE4LAUNCHER="$argpath/$arg"
+	[ -f "$APPIMAGEFILE4LAUNCHER.real" ] && APPIMAGEFILE4LAUNCHER="$APPIMAGEFILE4LAUNCHER.real"
+	if grep -Eaoq -m 1 "appimage-extract" "$APPIMAGEFILE4LAUNCHER" || file "$APPIMAGEFILE4LAUNCHER" | grep -q 'static'; then
 		launcher_name="$arg-AM.desktop"
 		if [ -f "$LAUNCHERS_PATH"/"$launcher_name" ]; then
 			mkdir -p "$SCRIPTDIR"/AMLAUNCHER_DIR
-			if [ -x "$argpath"/"$arg" ]; then
-				exec 3< <("$argpath"/"$arg" --appimage-mount)
+			if [ -x "$APPIMAGEFILE4LAUNCHER" ]; then
+				exec 3< <("$APPIMAGEFILE4LAUNCHER" --appimage-mount)
 				read -r MOUNT_POINT <&3
 				APP_PID=$!
 				export MOUNT_POINT
-				launcher_name="$arg-AM.desktop"
 				if test -f "$argpath"/.am-installer/"$arg"* && grep -q -- "--appimage-extract" "$argpath"/.am-installer/"$arg"* && ! grep -q -- './"$APP" --appimage-extract \*.desktop 1>/dev/null && mv ./squashfs-root/\*.desktop ./"$APP".desktop' "$argpath"/.am-installer/"$arg"*; then
 					# Detect launchers with non-standard installation scripts
 					desktop_pattern=$(grep -- "--appimage-extract .*.desktop" "$argpath"/.am-installer/"$arg"* | head -1 | tr ' /' '\n' | grep -- "[a-zA-Z].*.desktop$" | tr '*' '\n' | head -1)
