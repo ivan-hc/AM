@@ -1,0 +1,424 @@
+name: Add AppImage from issue request
+
+# Runs "appman -t" (the repo-local APP-MANAGER in user mode) for a
+# "new app" issue, tests the generated script by installing it, and
+# opens a pull request with programs/<arch>/<app> + the list line.
+# Triggered automatically for new AppImage requests and manually via
+# workflow_dispatch with an issue number.
+#
+# Handled outcomes (invalid form, already in the database, unsupported
+# host, failed validation/install test) comment on the issue and end
+# the run without a PR; they are not workflow failures.
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Issue number of the new-AppImage request"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: add-appimage-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  create-script:
+    # AppImages form only: sections 1/2 present, portable-apps form
+    # (section 5) excluded. Manual dispatch always runs.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (contains(github.event.issue.body, '### 1. Name') &&
+       contains(github.event.issue.body, '### 2. Main site') &&
+       !contains(github.event.issue.body, '### 5. URL to the application icon'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+      SHELL: /bin/bash
+      TERM: xterm
+      COLUMNS: "120"
+      # APP-MANAGER resolves its config/cache/data dirs from XDG_*
+      # before $HOME; pin them to the runner home so the sandboxed
+      # appman setup actually takes effect.
+      XDG_CONFIG_HOME: ${{ github.workspace }}/xdg/config
+      XDG_DATA_HOME: ${{ github.workspace }}/xdg/data
+      XDG_CACHE_HOME: ${{ github.workspace }}/xdg/cache
+      XDG_BIN_HOME: ${{ github.workspace }}/xdg/bin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fetch and parse the issue
+        id: parse
+        run: |
+          set -euo pipefail
+          case "$ISSUE_NUMBER" in
+            ''|*[!0-9]*) echo "::error::issue_number must be a number, got '$ISSUE_NUMBER'"; exit 1 ;;
+          esac
+          echo "ISSUE_NUMBER=$ISSUE_NUMBER" >> "$GITHUB_ENV"
+
+          state=$(gh issue view "$ISSUE_NUMBER" --json state --jq .state)
+          if [ "$state" != "OPEN" ]; then
+            echo "::error::issue #$ISSUE_NUMBER is not open (state: $state)"
+            exit 1
+          fi
+          gh issue view "$ISSUE_NUMBER" --json body --jq .body > issue-body.md
+
+          set +e
+          ./.github/scripts/parse-appimage-request.sh issue-body.md am-t-answers.txt | tee parse.env
+          rc=${PIPESTATUS[0]}
+          set -e
+          cat parse.env >> "$GITHUB_ENV"
+
+          if [ "$rc" -eq 4 ]; then
+            reason=$(grep '^error=' parse.env | cut -d= -f2-)
+            {
+              echo "Could not parse this request automatically: $reason"
+              echo ""
+              echo "A maintainer can re-run this workflow manually or create the script by hand with \`am -t <name>\` (see CONTRIBUTING.md)."
+            } > comment.md
+            gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+            echo "STATUS=done" >> "$GITHUB_ENV"
+          elif [ "$rc" -eq 3 ]; then
+            {
+              echo "This request needs a manual step before a script can be generated:"
+              echo ""
+              echo "- $(grep '^error=' parse.env | cut -d= -f2-)"
+              echo ""
+              echo "For hosts other than GitHub/Codeberg/SourceForge/KDE, \`am -t\` asks for a one-line download command. If you can, add a direct .AppImage download link to the issue, or create the script manually with \`am -t <name>\` (see CONTRIBUTING.md)."
+            } > comment.md
+            gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+            echo "STATUS=done" >> "$GITHUB_ENV"
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::parser exited with code $rc"
+            exit 1
+          else
+            echo "STATUS=parse-ok" >> "$GITHUB_ENV"
+          fi
+
+      - name: Skip if the app already exists
+        if: env.STATUS == 'parse-ok'
+        run: |
+          set -euo pipefail
+          if [ -n "${app_name:-}" ]; then
+            for arch in x86_64 aarch64; do
+              if [ -f "programs/$arch/$app_name" ]; then
+                {
+                  echo "This app is already in the database as \`programs/$arch/$app_name\`, so no script was generated."
+                } > comment.md
+                gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+                echo "STATUS=done" >> "$GITHUB_ENV"
+                exit 0
+              fi
+            done
+          fi
+          branch="add-appimage/${app_name:-app}-$ISSUE_NUMBER"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            echo "Branch $branch already exists; assuming a PR was already opened for #$ISSUE_NUMBER."
+            echo "STATUS=done" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up repo-local appman
+        if: env.STATUS == 'parse-ok'
+        run: |
+          set -euo pipefail
+          # Use this checkout's APP-MANAGER/modules/templates, in
+          # AppMan (user) mode, so no system install is needed.
+          # XDG_* are pinned in the job env, so every path below is
+          # under $GITHUB_WORKSPACE/xdg, never the runner's home.
+          mkdir -p "$HOME/Applications/appman/modules" \
+                   "$XDG_CACHE_HOME/appman" \
+                   "$XDG_DATA_HOME/AM" \
+                   "$XDG_CONFIG_HOME/appman" \
+                   "$XDG_BIN_HOME" \
+                   "$XDG_DATA_HOME/applications" \
+                   am-scripts
+          cp modules/*.am "$HOME/Applications/appman/modules/"
+          cp templates/* "$XDG_CACHE_HOME/appman/"
+          printf '%s\n' "$HOME/Applications" > "$XDG_CONFIG_HOME/appman/appman-config"
+          touch "$XDG_DATA_HOME/AM/zsh-completion-off"
+          # Suppress appman's missing-dependency startup prompt
+          # ("Do you wish to continue? (N/y):" on the runner, where
+          # notify-send is absent): it reads stdin and would consume
+          # the first am-t-answers.txt line, breaking -t. With this
+          # flag present appman prints a notice instead of prompting.
+          touch "$XDG_DATA_HOME/AM/disable-dependencies-prompt"
+          # Seed the app lists from this checkout instead of upstream.
+          cp programs/x86_64-apps "$XDG_DATA_HOME/AM/x86_64-apps"
+          cp programs/x86_64-apps am-scripts/x86_64-apps
+          cp APP-MANAGER "$HOME/appman"
+          chmod +x "$HOME/appman"
+          echo "SCRIPTDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          echo "STATUS=setup-ok" >> "$GITHUB_ENV"
+
+      - name: Run am -t
+        if: env.STATUS == 'setup-ok'
+        run: |
+          set -euo pipefail
+          # appman pipes module output through sed; background sync
+          # jobs inheriting that pipe can keep it open after the
+          # template is done, so stop the group once the completion
+          # line appears (or at the timeout) and judge by the files.
+          setsid timeout -k 10 600 "$HOME/appman" -t "$am_arg" \
+            < am-t-answers.txt > am-t.log 2>&1 &
+          pid=$!
+          while kill -0 "$pid" 2>/dev/null; do
+            if grep -q "All files are saved" am-t.log; then
+              sleep 2
+              kill -TERM -- "-$pid" 2>/dev/null || true
+              break
+            fi
+            sleep 2
+          done
+          wait "$pid" 2>/dev/null || true
+          # Surface the full log inline (it previously went only to
+          # the step summary, hiding early exits); trim ANSI codes.
+          sed 's/\x1b\[[0-9;]*m//g' am-t.log | tail -n 120
+          # AppMan-mode "already exists" ask: a request for an app
+          # that is in the upstream list but not this checkout gets
+          # skipped here; reported as a prompt-consumption failure.
+          if grep -q "already exists, want to procede" am-t.log; then
+            echo "::error::appname already exists upstream; am -t skipped it"
+            echo "STATUS=done" >> "$GITHUB_ENV"
+            {
+              echo "\`am -t\` skipped this app because the name already exists in the upstream database."
+              echo ""
+              echo "If this is a different app, rename it in the issue and re-run this workflow."
+            } > comment.md
+            gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+            exit 0
+          fi
+          if grep -q "OPERATION ABORTED" am-t.log; then
+            echo "::error::am -t aborted; see the am-t.log summary above"
+            echo "STATUS=done" >> "$GITHUB_ENV"
+            {
+              echo "\`am -t\` aborted while generating the script for this request (no usable download URL was found, or the app name already exists upstream)."
+              echo ""
+              echo "Details are in the workflow log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            } > comment.md
+            gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+            exit 0
+          fi
+          echo "STATUS=t-ok" >> "$GITHUB_ENV"
+
+      - name: Collect and validate generated scripts
+        if: env.STATUS == 't-ok'
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$1"
+            {
+              echo "A script was generated but did not pass validation: $1"
+              echo ""
+              echo "A maintainer can review the workflow log and create the script manually with \`am -t <name>\` (see CONTRIBUTING.md)."
+            } > comment.md
+            gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+            echo "STATUS=done" >> "$GITHUB_ENV"
+            exit 0
+          }
+          found=""
+          for arch in x86_64 aarch64; do
+            if [ -d "am-scripts/$arch" ]; then
+              for f in "am-scripts/$arch"/*; do
+                [ -f "$f" ] || continue
+                case "$f" in *.old) continue ;; esac
+                found="$found $arch/$(basename "$f")"
+              done
+            fi
+          done
+          [ -n "$found" ] || fail "am -t produced no script in am-scripts/"
+          echo "FOUND_SCRIPTS=$found" >> "$GITHUB_ENV"
+          app=$(printf '%s' "$found" | awk '{print $1}' | cut -d/ -f2)
+          echo "APP=$app" >> "$GITHUB_ENV"
+
+          for entry in $found; do
+            arch=${entry%%/*}; name=${entry#*/}
+            script="am-scripts/$arch/$name"
+            sh -n "$script" || fail "$script has shell syntax errors"
+            grep -q "^APP=$name\$" "$script" || fail "$script does not set APP=$name"
+            if grep -qE 'SAMPLE|REPLACETHIS|FUNCTION\)' "$script"; then
+              fail "$script still contains template placeholders"
+            fi
+            # The generic flow writes a fixed version URL; require
+            # it to be the AppImage the parser resolved, and reject
+            # a mangled list description.
+            grep -q 'version=$(echo ' "$script" \
+              || fail "$script does not use a fixed version URL (expected the generic-host echo flow)"
+            grep -q 'mv ./tmp/\*mage' "$script" \
+              || fail "$script is not the AppImage template"
+            listline=$(grep "^◆ $name :" am-scripts/list | head -1)
+            [ ${#listline} -ge 40 ] || fail "list line for $name is missing or too short"
+            case "$listline" in
+              *'"),'*|*',"'*' '*|*'null,'*|*'Id:'*)
+                fail "list line for $name looks like raw API output, not a description" ;;
+            esac
+            # The version= line must resolve to a reachable URL.
+            # The script writes only the URL it fetched; retry a
+            # couple of times so a transient API blank is not fatal.
+            cmd=$(grep -m1 '^version=$(' "$script" | sed 's/^version=$(\(.*\))$/\1/')
+            url=""
+            for attempt in 1 2 3; do
+              url=$(timeout 60 sh -c "$cmd" | head -1)
+              [ -n "$url" ] && break
+              sleep 5
+            done
+            [ -n "$url" ] || fail "version command in $script returned no URL"
+            code=$(curl -Ls -o /dev/null -r 0-0 -w '%{http_code}' --max-time 60 "$url" || echo 000)
+            case "$code" in
+              2*|3*) echo "version URL OK ($code): $url" >> "$GITHUB_STEP_SUMMARY" ;;
+              *) fail "version URL $url returned HTTP $code" ;;
+            esac
+            echo "VERSION_URL=$url" >> "$GITHUB_ENV"
+          done
+          echo "STATUS=validate-ok" >> "$GITHUB_ENV"
+
+      - name: Test-install the x86_64 script
+        if: env.STATUS == 'validate-ok'
+        run: |
+          set -euo pipefail
+          # Test on a copy: the installer rewrites the script it runs.
+          mkdir -p /tmp/test-install
+          cp "am-scripts/x86_64/$APP" "/tmp/test-install/$APP"
+          setsid timeout -k 10 900 "$HOME/appman" -i "/tmp/test-install/$APP" \
+            > install-test.log 2>&1 &
+          pid=$!
+          installed=""
+          while kill -0 "$pid" 2>/dev/null; do
+            # appman prints this only after post-install steps; wait
+            # for it (or natural exit) before stopping the process,
+            # because a TERM triggers its cleanup trap, which
+            # removes the app.
+            if grep -q "END OF ALL INSTALLATION PROCESSES" install-test.log 2>/dev/null; then
+              for _ in 1 2 3 4 5 6 7 8 9 10; do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 1
+              done
+              kill -TERM -- "-$pid" 2>/dev/null || true
+              break
+            fi
+            sleep 1
+          done
+          wait "$pid" 2>/dev/null || true
+          # The files are authoritative: a fast install can finish
+          # between polls, leaving $installed empty despite success.
+          if [ -x "$HOME/Applications/$APP/$APP" ] \
+             && [ -f "$HOME/Applications/$APP/version" ] \
+             && [ -f "$XDG_DATA_HOME/applications/$APP-AM.desktop" ]; then
+            installed=1
+          fi
+          # Print the log inline as well as to the summary.
+          sed 's/\x1b\[[0-9;]*m//g' install-test.log | tr '\r' '\n' \
+            | grep -vE '^[[:space:]]*[0-9]+K[[:space:]]' | tail -n 60
+          if [ -z "$installed" ] \
+             || [ ! -x "$HOME/Applications/$APP/$APP" ] \
+             || [ ! -f "$HOME/Applications/$APP/version" ] \
+             || [ ! -f "$XDG_DATA_HOME/applications/$APP-AM.desktop" ]; then
+            echo "--- app dir ---"; find "$HOME/Applications/$APP" 2>/dev/null | head -20
+            echo "--- launchers ---"; ls "$XDG_DATA_HOME/applications" 2>/dev/null | head -20
+            echo "::error::install test failed for $APP"
+            {
+              echo "The generated script for \`$APP\` did not pass the install test (the app was not installed, or no launcher was created)."
+              echo ""
+              echo "The tail of the test log is in the workflow run above: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+              echo ""
+              echo "A maintainer can fix the script manually with \`am -t $APP\` and test it with \`am -i am-scripts/x86_64/$APP\` (see CONTRIBUTING.md)."
+            } > comment.md
+            gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+            echo "STATUS=done" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          file_out=$(file "$HOME/Applications/$APP/$APP")
+          echo "Installed $APP: $file_out" >> "$GITHUB_STEP_SUMMARY"
+          echo "STATUS=test-ok" >> "$GITHUB_ENV"
+
+      - name: Rewrite the site line and copy into the tree
+        if: env.STATUS == 'test-ok'
+        run: |
+          set -euo pipefail
+          add_list_line() {
+            arch="$1"; listfile="programs/$arch-apps"
+            listline=$(grep "^◆ $APP :" am-scripts/list | head -1)
+            [ -n "$listline" ] || { echo "::error::no list line for $APP in am-scripts/list"; exit 1; }
+            grep -q "^◆ $APP :" "$listfile" && return 0
+            LC_ALL=C awk -v line="$listline" -v name="$APP" '
+              /^◆ / { if (!ins && $2 > name) { print line; ins=1 } }
+              { print }
+              END { if (!ins) print line }
+            ' "$listfile" > "$listfile.tmp"
+            mv "$listfile.tmp" "$listfile"
+          }
+          for entry in $FOUND_SCRIPTS; do
+            arch=${entry%%/*}; name=${entry#*/}
+            if [ -f "programs/$arch/$name" ]; then
+              {
+                echo "This app is already in the database as \`programs/$arch/$name\`, so no script was generated."
+              } > comment.md
+              gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+              echo "STATUS=done" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            # am -t was fed a non-dispatching placeholder site so
+            # its prompts stayed deterministic; restore the real
+            # site from the issue before committing. The version
+            # line is untouched (still the fixed echo URL).
+            sed -i "s#^SITE=.*#SITE=\"$main_site\"#" "am-scripts/$arch/$name"
+            cp "am-scripts/$arch/$name" "programs/$arch/$name"
+            chmod +x "programs/$arch/$name"
+            add_list_line "$arch"
+          done
+          rm -rf am-scripts
+          echo "STATUS=tree-ok" >> "$GITHUB_ENV"
+
+      - name: Commit, push and open the pull request
+        if: env.STATUS == 'tree-ok'
+        env:
+          BRANCH: add-appimage/${{ env.APP }}-${{ env.ISSUE_NUMBER }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Generated from #$ISSUE_NUMBER with \`am -t\` by the *Add AppImage from issue request* workflow."
+            echo ""
+            echo "- App: \`$APP\`"
+            echo "- Source: $main_site"
+            echo "- Version URL resolves to: $VERSION_URL"
+            echo "- Install test: passed on the headless runner (app binary, version file and .desktop launcher verified; launching the GUI was not tested)"
+            echo ""
+            echo "Closes #$ISSUE_NUMBER"
+          } > pr-body.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add programs
+          if git diff --cached --quiet; then
+            echo "::error::nothing to commit"
+            exit 1
+          fi
+          git commit -m "Add $APP" -m "Generated with am -t from #${ISSUE_NUMBER} and install-tested by workflow."
+          git push --force-with-lease origin "$BRANCH"
+          pr_url=$(gh pr create --base main --head "$BRANCH" \
+            --title "Add $APP" --body-file pr-body.md)
+          echo "PR: $pr_url" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "A script was generated and install-tested automatically: $pr_url"
+            echo ""
+            echo "Please review the pull request; merging it will sync the app lists automatically."
+          } > comment.md
+          gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+          echo "STATUS=done" >> "$GITHUB_ENV"
+
+      - name: Clean up scratch files
+        if: always()
+        run: |
+          rm -f issue-body.md parse.env \
+                am-t-answers.txt am-t.log install-test.log comment.md pr-body.md
