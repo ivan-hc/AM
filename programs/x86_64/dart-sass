@@ -1,0 +1,82 @@
+#!/bin/sh
+
+# AM INSTALL SCRIPT VERSION 3.6
+set -u
+APP=dart-sass
+SITE="sass/dart-sass"
+#VARIANT1="GCC/glibc" VARIANT2="musl"
+# NOTE: this should be commented like this ^
+
+# CREATE DIRECTORIES AND ADD REMOVER
+[ -n "$APP" ] && mkdir -p "/opt/$APP/tmp" "/opt/$APP/icons" && cd "/opt/$APP/tmp" || exit 1
+printf "#!/bin/sh\nset -e\nrm -f /usr/local/bin/sass\nrm -R -f /opt/$APP" > ../remove
+chmod a+x ../remove || exit 1
+
+# DOWNLOAD AND PREPARE THE APP, $version is also used for updates
+printf '%s' "
+ Choose which build of $APP to use:
+
+ 1. GCC/glibc build (default).
+
+    Source: https://github.com/$SITE
+
+ 2. musl build.
+
+    Source: https://github.com/$SITE
+
+ Which version you choose (type a number and press ENTER)?" >&2; read -r response
+case "$response" in
+	1*) SUFFIX="" ;;
+	2*) SUFFIX="-musl" ;;
+	*)
+		printf "\n 💀 ERROR: no variant selected, aborting\n"
+		../remove 2>/dev/null
+		exit 1
+		;;
+esac
+
+version=$(curl -Ls https://api.github.com/repos/"$SITE"/releases/latest | sed 's/[()",{} ]/\n/g' | grep -oi "https.*dart-sass.*linux-x64$SUFFIX.tar.gz$" | head -1)
+if [ -z "$version" ]; then
+	printf "\n 💀 ERROR: it seems that upstream removed the %s build, please retry\n" "$SUFFIX" && exit 1
+else
+	wget "$version" || exit 1
+fi
+tar fx ./*tar.*
+cd ..
+mv ./tmp/dart-sass/* ./
+# Keep this space in sync with other installation scripts
+rm -R -f ./tmp || exit 1
+echo "$version" > ./version
+chmod a+x ./sass || exit 1
+
+# LINK TO PATH
+ln -s "/opt/$APP/sass" "/usr/local/bin/sass"
+
+# SCRIPT TO UPDATE THE PROGRAM
+cat >> ./AM-updater << 'EOF'
+#!/bin/sh
+set -u
+APP=dart-sass
+BIN=sass
+SITE="sass/dart-sass"
+SUFFIX="REPLACETHIS"
+version0=$(cat "/opt/$APP/version")
+version=$(curl -Ls https://api.github.com/repos/"$SITE"/releases/latest | sed 's/[()",{} ]/\n/g' | grep -oi "https.*dart-sass.*linux-x64$SUFFIX.tar.gz$" | head -1)
+[ -n "$version" ] || { echo "Error getting link"; exit 1; }
+if [ "$version" != "$version0" ]; then
+	mkdir "/opt/$APP/tmp" && cd "/opt/$APP/tmp" || exit 1
+	notify-send "A new version of $APP is available, please wait"
+	wget "$version" || exit 1
+	tar fx ./*tar.*
+	cd ..
+	mv --backup=t ./tmp/dart-sass/* ./
+	chmod a+x ./"$BIN" || exit 1
+	echo "$version" > ./version
+	rm -R -f ./tmp ./*~
+	notify-send "$APP is updated!"
+else
+	echo "Update not needed!"
+fi
+EOF
+chmod a+x ./AM-updater || exit 1
+sed -i "s#REPLACETHIS#$SUFFIX#g" /opt/"$APP"/AM-updater
