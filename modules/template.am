@@ -6,6 +6,23 @@
 
 _online_check
 
+# Guard against a truncated/non-interactive stdin shift: appman's
+# startup dependency prompt (APP-MANAGER) and the exists/similar-name
+# asks below also read stdin. With piped input, a shifted answer
+# silently turns into a wrong template choice instead of an error.
+# Fail fast when stdin is a pipe but holds no answers at all, and
+# when the template-type answer cannot be a valid choice.
+_template_stdin_is_pipe() {
+	[ ! -t 0 ]
+}
+
+_template_fail_if_no_answers() {
+	if _template_stdin_is_pipe && [ ! -s /dev/stdin ]; then
+		echo "ERROR: no answers on stdin for \"am -t\" (piped input is empty)" | _fit
+		exit 1
+	fi
+}
+
 if [  -f "$AMDATADIR"/betatester ]; then
 	AMREPO_MAIN="https://raw.githubusercontent.com/ivan-hc/AM/main"
 else
@@ -574,6 +591,8 @@ case $2 in
 	;;
 esac
 
+_template_fail_if_no_answers
+
 [ ! -f "$SCRIPTDIR"/am-scripts/"$MAIN_ARCH"-apps ] && _completion_lists
 
 ARGS="$(echo "$@" | cut -f2- -d ' ')"
@@ -638,6 +657,18 @@ for arg in $ARGS; do
 		echo $"  2) ANY ARCHIVE/BINARY/SCRIPT FROM ANY WEBSITE"
 		echo ""
 		[ -n "$APPIMAGE_DEFAULT" ] && templatetype=0 || _read_rep $" WHAT KIND OF PROGRAM DO YOU WANT TO WRITE A SCRIPT FOR? : " templatetype
+		# With piped stdin, anything but 0/1/2 here means an earlier
+		# prompt consumed the first answer (e.g. appman's startup
+		# dependency prompt). Say so instead of a bare abort.
+		if _template_stdin_is_pipe; then
+			case "$templatetype" in
+			'0'|'1'|'2'|'') ;;
+			*)
+				echo "ERROR: invalid template type \"$templatetype\" from piped stdin (an earlier prompt likely consumed the first answer; see above)" | _fit
+				exit 1
+				;;
+			esac
+		fi
 		case "$templatetype" in
 
 		'0'|''|'1') # APPIMAGE (ANY)
