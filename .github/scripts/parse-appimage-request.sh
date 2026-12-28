@@ -34,19 +34,23 @@ section_first_line() {
 	' "$body_file" | sed 's/[[:space:]]*$//; s/_No response_//'
 }
 
-# Print a whole section ($1) as one line: lines joined, blanks squeezed.
-section_one_line() {
+# Print only the first paragraph of section $1 as one line: stop at
+# the first blank line after text started (packaging notes after a
+# blank line must not leak into the app list), join lines, squeeze
+# spaces.
+section_first_para() {
 	awk -v want="### $1" '
 		$0 ~ want { insec=1; next }
 		insec && /^### / { exit }
-		insec { print }
+		insec && NF { started=1; print; next }
+		insec && started && !NF { exit }
 	' "$body_file" | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//; s/_No response_//g'
 }
 
 raw_name=$(section_first_line '1[.] Name')
 raw_site=$(section_first_line '2[.] Main site')
 raw_download=$(section_first_line '3[.] Download page')
-description=$(section_one_line '4[.] Description')
+description=$(section_first_para '4[.] Description')
 
 # First URL token of a string, without fragment/query/trailing slash.
 first_url() {
@@ -90,13 +94,27 @@ case "$direct_link" in *\?*) direct_link=${direct_link%%\?*} ;; esac
 [ -n "$description" ] || description="AppImage"
 
 # --- Resolve the version URL ourselves --------------------------------
-# Driving the GitHub/Codeberg template flow blind is unreliable:
-# template.am dispatches on the site line, and that flow's prompts
-# depend on live API answers (description present or not, preview
-# URL found or not, rate limiting). So the version URL is resolved
-# here (authenticated API first, then the public mirror), and the
-# workflow feeds am -t a non-dispatching site line plus the issue
-# description and an "echo <url>" download command instead.
+# For GitHub/Codeberg the generated script must use template.am's
+# live releases-list lookup (a fixed URL never updates; this was
+# maintainer feedback on PR #3228), so am -t is driven through that
+# flow with deterministic answers (decline latest, decline the
+# preview check, blank keyword menu). The URL is pre-resolved here
+# only to verify an AppImage asset exists; it is not baked in.
+# Other hosts keep the fixed "echo <url>" flow, which is the only
+# deterministic one template.am offers there.
+#
+# Determinism notes for the GitHub flow (prompt order):
+#   type(0), site URL, [description prompt only when the repo API
+#   returns none], latest?, [re-ask if yes], check-link?, keywords.
+# Declining latest and the check means a short/empty API
+# description is the only variable: line 3 is then either "latest?"
+# (gets blank, not "y") or the description prompt. So answers are:
+# 0, <site>, <description>, <blank latest>, <blank check>, <blank
+# keywords>... with one extra blank to absorb the re-ask branch.
+# The list line then comes from the repo API; when the repo has no
+# description, line 3 (issue description) is used, and the
+# workflow overwrites the list line with the issue description
+# afterwards either way.
 resolve_version() {
 	case "$1" in
 		*github.com/*)
@@ -145,11 +163,6 @@ fi
 [ -n "$direct_link" ] && download_cmd="echo $direct_link"
 
 # --- Decide how to invoke am -t and which stdin answers it needs -----
-# Only the deterministic plain-name flow is driven:
-#   am -t <app_name>  with answers: 0, <site>, <description>,
-#   echo <direct .AppImage url>
-# URL mode (am -t <github-url>) is not used: its prompts depend on
-# the repo-info fetch, so it cannot be fed blind.
 if [ -z "$app_name" ]; then
 	fail_invalid "missing or invalid '1. Name' (must contain a-z0-9)"
 fi
@@ -163,25 +176,37 @@ if [ -z "$direct_link" ]; then
 fi
 mode=plain
 am_arg="$app_name"
-# template.am dispatches on the site line: a github/codeberg/
-# sourceforge/kde URL takes a live-repo flow whose prompts depend
-# on API answers, so it cannot be fed blind. Feed it the download
-# URL's origin instead, which matches none of those patterns and
-# always takes the deterministic generic flow (description prompt
-# then download-command prompt). The origin stays next to the real
-# site (usually the same host); the workflow rewrites SITE back to
-# the real main_site before committing and verifies the version URL.
-site_prompt="$main_site"
 case "$host" in
-	github|codeberg|sourceforge|kde)
-		site_prompt=$(printf '%s' "$direct_link" | grep -oE '^https?://[^/]+' | head -1)
-		case "$site_prompt" in
-			*github.com*|*codeberg.org*|*sourceforge*|*download.kde.org*)
-				site_prompt="https://$app_name.example.invalid" ;;
+	github|codeberg)
+		# Live releases-list flow. See determinism notes above.
+		# "n,n" covers both alignments: without the description
+		# prompt they land on check-link/keywords; with it, on
+		# latest/check-link. A blank at check-link would run the
+		# preview, whose empty result aborts the generation.
+		printf '0\n%s\n%s\nn\nn\n\n\n\n' "$main_site" "$description" > "$answers_file" ;;
+	*)
+		# Fixed-URL flow: template.am dispatches on the site line,
+		# so feed a non-dispatching origin (never github/codeberg/
+		# sourceforge/kde) to reach the generic flow. The workflow
+		# rewrites SITE back to the real main_site before commit.
+		# SourceForge/KDE keep their native flows: their "site"
+		# must be the projected URL, and they resolve the download
+		# themselves, so answers stay host-specific there.
+		case "$host" in
+			sourceforge)
+				printf '0\n%s\n\n%s\n%s\n' "$main_site" "$description" "$download_cmd" > "$answers_file" ;;
+			kde)
+				printf '0\n%s\n%s\n%s\n' "$main_site" "$description" "$download_cmd" > "$answers_file" ;;
+			*)
+				site_prompt=$(printf '%s' "$direct_link" | grep -oE '^https?://[^/]+' | head -1)
+				case "$site_prompt" in
+					*github.com*|*codeberg.org*|*sourceforge*|*download.kde.org*)
+						site_prompt="https://$app_name.example.invalid" ;;
+				esac
+				printf '0\n%s\n%s\n%s\n' "$site_prompt" "$description" "$download_cmd" > "$answers_file" ;;
 		esac
 		;;
 esac
-printf '0\n%s\n%s\n%s\n' "$site_prompt" "$description" "$download_cmd" > "$answers_file"
 
 printf 'app_name=%s\n' "$app_name"
 printf 'main_site=%s\n' "$main_site"
