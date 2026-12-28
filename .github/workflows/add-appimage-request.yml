@@ -154,6 +154,12 @@ jobs:
           # the first am-t-answers.txt line, breaking -t. With this
           # flag present appman prints a notice instead of prompting.
           touch "$XDG_DATA_HOME/AM/disable-dependencies-prompt"
+          # Authenticated GitHub API: template.am must hit
+          # api.github.com (not the rate-limit mirror) when it
+          # builds the live releases-list version command. Written
+          # from the token env var, never printed; cleaned up below.
+          printf '%s' "$GH_TOKEN" > "$XDG_DATA_HOME/AM/ghapikey.txt"
+          chmod 600 "$XDG_DATA_HOME/AM/ghapikey.txt"
           # Seed the app lists from this checkout instead of upstream.
           cp programs/x86_64-apps "$XDG_DATA_HOME/AM/x86_64-apps"
           cp programs/x86_64-apps am-scripts/x86_64-apps
@@ -250,11 +256,17 @@ jobs:
             if grep -qE 'SAMPLE|REPLACETHIS|FUNCTION\)' "$script"; then
               fail "$script still contains template placeholders"
             fi
-            # The generic flow writes a fixed version URL; require
-            # it to be the AppImage the parser resolved, and reject
+            # Generated scripts here use either a live releases
+            # lookup (version=$(curl .../releases ...)) or a fixed
+            # echo URL; both are valid AM patterns, but a fixed URL
+            # never updates. Reject anything else, reject a
+            # placeholder SITE that survived rewriting, and reject
             # a mangled list description.
-            grep -q 'version=$(echo ' "$script" \
-              || fail "$script does not use a fixed version URL (expected the generic-host echo flow)"
+            grep -qE '^version=\$\((curl|echo) ' "$script" \
+              || fail "$script has no curl/echo version command"
+            if grep -q 'example[.]invalid' "$script"; then
+              fail "$script still contains the placeholder SITE (expected the real main site)"
+            fi
             grep -q 'mv ./tmp/\*mage' "$script" \
               || fail "$script is not the AppImage template"
             listline=$(grep "^◆ $name :" am-scripts/list | head -1)
@@ -368,11 +380,19 @@ jobs:
               echo "STATUS=done" >> "$GITHUB_ENV"
               exit 0
             fi
-            # am -t was fed a non-dispatching placeholder site so
-            # its prompts stayed deterministic; restore the real
-            # site from the issue before committing. The version
-            # line is untouched (still the fixed echo URL).
-            sed -i "s#^SITE=.*#SITE=\"$main_site\"#" "am-scripts/$arch/$name"
+            # Normalize SITE if it's full URL
+            case "$host" in
+              github) site_value=$(printf '%s' "$main_site" | sed 's|.*github[.]com/||; s/[?#].*//; s|/releases.*||; s|/$||' | cut -d/ -f1,2) ;;
+              codeberg) site_value=$(printf '%s' "$main_site" | sed 's|.*codeberg[.]org/||; s/[?#].*//; s|/releases.*||; s|/$||' | cut -d/ -f1,2) ;;
+              *) site_value="$main_site" ;;
+            esac
+            sed -i "s#^SITE=.*#SITE=\"$site_value\"#" "am-scripts/$arch/$name"
+            # The list description is the issue's first paragraph.
+            # am-scripts/list currently holds template.am's line
+            # (repo-API description for live flow); overwrite it so
+            # add_list_line inserts the issue description instead.
+            desc_esc=$(printf '%s' "$description" | sed 's/[&/\]/\\&/g')
+            sed -i "s#^◆ $name : .*#◆ $name : $desc_esc#" am-scripts/list
             cp "am-scripts/$arch/$name" "programs/$arch/$name"
             chmod +x "programs/$arch/$name"
             add_list_line "$arch"
@@ -421,4 +441,5 @@ jobs:
         if: always()
         run: |
           rm -f issue-body.md parse.env \
-                am-t-answers.txt am-t.log install-test.log comment.md pr-body.md
+                am-t-answers.txt am-t.log install-test.log comment.md pr-body.md \
+                "$XDG_DATA_HOME/AM/ghapikey.txt"
