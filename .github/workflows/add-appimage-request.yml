@@ -380,13 +380,14 @@ jobs:
               echo "STATUS=done" >> "$GITHUB_ENV"
               exit 0
             fi
-            # Generic-host flow was fed a non-dispatching placeholder
-            # site so its prompts stayed deterministic; restore the
-            # real SITE from the issue. Harmless for live-flow
-            # scripts, whose SITE already matches.
-            sed -i "s#^SITE=.*#SITE=\"$main_site\"#" "am-scripts/$arch/$name"
-            # The list description is the issue's first paragraph
-            # (packaging notes excluded), per maintainer guidance.
+            # Normalize SITE if it's full URL
+            case "$host" in
+              github) site_value=$(printf '%s' "$main_site" | sed 's|.*github[.]com/||; s/[?#].*//; s|/releases.*||; s|/$||' | cut -d/ -f1,2) ;;
+              codeberg) site_value=$(printf '%s' "$main_site" | sed 's|.*codeberg[.]org/||; s/[?#].*//; s|/releases.*||; s|/$||' | cut -d/ -f1,2) ;;
+              *) site_value="$main_site" ;;
+            esac
+            sed -i "s#^SITE=.*#SITE=\"$site_value\"#" "am-scripts/$arch/$name"
+            # The list description is the issue's first paragraph.
             # am-scripts/list currently holds template.am's line
             # (repo-API description for live flow); overwrite it so
             # add_list_line inserts the issue description instead.
