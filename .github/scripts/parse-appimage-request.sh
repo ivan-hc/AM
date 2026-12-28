@@ -162,6 +162,42 @@ fi
 [ -n "$resolved_url" ] && direct_link="$resolved_url"
 [ -n "$direct_link" ] && download_cmd="echo $direct_link"
 
+# Does the same release publish an aarch64 AppImage? template.am
+# copies the script to aarch64/ when its live command resolves one;
+# the workflow requires that copy when this is non-empty.
+resolve_aarch64() {
+	case "$1" in
+		*github.com/*)
+			repo=$(printf '%s' "$1" | sed 's|.*github.com/||; s/[?#].*//; s|/releases.*||; s|/$||' | cut -d/ -f1,2)
+			[ -n "$repo" ] || return 1
+			for api in "https://api.github.com/repos/$repo/releases" \
+			           "https://api.gh.pkgforge.dev/repos/$repo/releases"; do
+				if [ -n "${GH_TOKEN:-}" ] && [ "$api" != "${api#*api.github.com}" ]; then
+					out=$(curl -Ls --max-time 60 --header "Authorization: token $GH_TOKEN" "$api")
+				else
+					out=$(curl -Ls --max-time 60 "$api")
+				fi
+				url=$(printf '%s' "$out" | sed 's/[()",{} ]/\n/g' \
+					| grep -oi "https.*download.*mage$" \
+					| grep -i "aarch64\|arm64" | head -1)
+				[ -n "$url" ] && { printf '%s' "$url"; return 0; }
+			done
+			return 1 ;;
+		*codeberg.org/*)
+			repo=$(printf '%s' "$1" | sed 's|.*codeberg.org/||; s/[?#].*//; s|/releases.*||; s|/$||')
+			[ -n "$repo" ] || return 1
+			out=$(curl -Ls --max-time 60 "https://codeberg.org/api/v1/repos/$repo/releases")
+			printf '%s' "$out" | sed 's/[()",{} ]/\n/g' \
+				| grep -oi "https.*download[^ ]*mage$" \
+				| grep -i "aarch64\|arm64" | head -1 ;;
+		*) return 1 ;;
+	esac
+}
+aarch64_url=""
+if [ -n "$direct_link" ]; then
+	aarch64_url=$(resolve_aarch64 "$main_site") || aarch64_url=""
+fi
+
 # --- Decide how to invoke am -t and which stdin answers it needs -----
 if [ -z "$app_name" ]; then
 	fail_invalid "missing or invalid '1. Name' (must contain a-z0-9)"
@@ -216,4 +252,5 @@ printf 'host=%s\n' "$host"
 printf 'mode=%s\n' "$mode"
 printf 'am_arg=%s\n' "$am_arg"
 printf 'direct_link=%s\n' "$direct_link"
+printf 'aarch64_url=%s\n' "$aarch64_url"
 exit 0

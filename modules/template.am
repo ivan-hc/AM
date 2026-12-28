@@ -23,6 +23,15 @@ _template_fail_if_no_answers() {
 	fi
 }
 
+# With piped stdin the exists/similar-name confirmation below must
+# not consume an answer: the caller (e.g. CI driving am -t) cannot
+# know whether it fires (it depends on the live app list), and a
+# shifted answer silently corrupts every later prompt. Skip the
+# ask and proceed; the check still prints its warning.
+_template_skip_confirm_prompts() {
+	_template_stdin_is_pipe
+}
+
 if [  -f "$AMDATADIR"/betatester ]; then
 	AMREPO_MAIN="https://raw.githubusercontent.com/ivan-hc/AM/main"
 else
@@ -422,6 +431,13 @@ _template_test_github_url() {
 
 _template_test_github_alt_architectures_url() {
 	if grep -q "^version=.*api.github.com" ./am-scripts/"$MAIN_ARCH"/"$arg"; then
+		# GHURLPREVIEW_COMMAND is only set when the interactive
+		# preview check ran; when it was declined (or stdin is
+		# piped) it is empty and the copy below never happened.
+		# Build the alt-arch command from the script itself then.
+		if [ -z "$GHURLPREVIEW_COMMAND" ]; then
+			GHURLPREVIEW_COMMAND=$(grep -m1 '^version=$(' ./am-scripts/"$MAIN_ARCH"/"$arg" | sed 's/^version=$(\(.*\))$/\1/')
+		fi
 		# Determine if arm64/aarch64 releases are available
 		GHURLPREVIEW_COMMAND_ARM64=$(echo "$GHURLPREVIEW_COMMAND" | sed -- "s#grep -vi .*armv7l\"# grep -i \"aarch64\\\|arm64\"#g")
 		GHURLPREVIEW_ARM64=$(eval "$GHURLPREVIEW_COMMAND_ARM64")
@@ -623,18 +639,27 @@ for arg in $ARGS; do
 	# Check if the appname already exists in the database
 	if [ ! -f "$AMDATADIR"/betatester ] && grep -q "^◆ $arg :\|^◆ $arg-enhanced :" "$AMDATADIR"/"$ARCH"-apps; then
 		wait
-		_read " This appname already exists, want to procede anyway? (y,N): " yn_abort
-		if ! echo "$yn_abort" | grep -qi "^y"; then
-			continue
+		# Piped stdin: do not ask (see _template_skip_confirm_prompts);
+		# exact duplicates are still skipped by the workflow's own
+		# database check before am -t is invoked.
+		if ! _template_skip_confirm_prompts; then
+			_read " This appname already exists, want to procede anyway? (y,N): " yn_abort
+			if ! echo "$yn_abort" | grep -qi "^y"; then
+				continue
+			fi
 		fi
 	elif [ ! -f "$AMDATADIR"/betatester ]; then
 		# Warn about similar appnames (e.g. t3-code vs t3code), they are often the same project
 		similar_names="$(_template_similar_names "$arg" | tr '\n' ' ' | sed 's/ $//')"
 		if [ -n "$similar_names" ]; then
 			printf $"\n A similar appname already exists: %b%b\033[0m\n" "${LightBlue}" "$similar_names"
-			_read_rep " Want to procede anyway? (y,N): " yn_abort
-			if ! echo "$yn_abort" | grep -qi "^y"; then
-				continue
+			# Similar is not identical: with piped stdin, proceed
+			# without consuming an answer (see above).
+			if ! _template_skip_confirm_prompts; then
+				_read_rep " Want to procede anyway? (y,N): " yn_abort
+				if ! echo "$yn_abort" | grep -qi "^y"; then
+					continue
+				fi
 			fi
 		fi
 	fi

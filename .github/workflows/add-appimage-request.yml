@@ -163,6 +163,10 @@ jobs:
           # Seed the app lists from this checkout instead of upstream.
           cp programs/x86_64-apps "$XDG_DATA_HOME/AM/x86_64-apps"
           cp programs/x86_64-apps am-scripts/x86_64-apps
+          # aarch64 list: template.am's alt-arch copy downloads it
+          # when missing; seed from this checkout to avoid that.
+          cp programs/aarch64-apps "$XDG_DATA_HOME/AM/aarch64-apps"
+          cp programs/aarch64-apps am-scripts/aarch64-apps
           cp APP-MANAGER "$HOME/appman"
           chmod +x "$HOME/appman"
           echo "SCRIPTDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
@@ -247,6 +251,15 @@ jobs:
           echo "FOUND_SCRIPTS=$found" >> "$GITHUB_ENV"
           app=$(printf '%s' "$found" | awk '{print $1}' | cut -d/ -f2)
           echo "APP=$app" >> "$GITHUB_ENV"
+          # When the parser resolved an aarch64 asset, template.am
+          # must have produced the aarch64 copy too (maintainer
+          # feedback on PR #3239); a missing copy is a failure.
+          if [ -n "${aarch64_url:-}" ]; then
+            case "$found" in
+              *"aarch64/$app"*) ;;
+              *) fail "aarch64 AppImage exists upstream ($aarch64_url) but am -t produced no aarch64 script" ;;
+            esac
+          fi
 
           for entry in $found; do
             arch=${entry%%/*}; name=${entry#*/}
