@@ -187,6 +187,111 @@ _use_online_reading_tool() {
 	fi
 }
 
+# Plain-list fetch with ETag caching. curl --compressed lets the server
+# gzip-encode the plain file and curl decodes it, so the stored list stays
+# plain text at a fraction of the transfer size. The validator (etag+url)
+# is kept per dest in $AMCACHEDIR/.etag-<base>; a 304 leaves dest untouched.
+# Dest is replaced atomically (temp in dest's dir + mv) and ONLY on a fully
+# successful fetch whose body is empty or carries ◆ lines - a failed or
+# non-list 200 (proxy page, captive portal) keeps the previous dest, and
+# creates it empty only if it never existed so downstream greps do not break.
+# file:// (local newrepo) is read directly: curl reports http_code 000 there
+# and wget cannot do file:// at all.
+_fetch_plain_list() {
+	_fp_url="$1"
+	_fp_dest="$2"
+	_fp_dir=$(dirname "$_fp_dest")
+	_fp_tmp=$(mktemp "$_fp_dir/.amtmp.XXXXXX" 2>/dev/null) || _fp_tmp=""
+	if [ -z "$_fp_tmp" ]; then
+		[ -f "$_fp_dest" ] || : > "$_fp_dest" 2>/dev/null || true
+		return 1
+	fi
+	_fp_body="$_fp_tmp.body"
+	_fp_hdr="$_fp_tmp.hdr"
+	case "$_fp_url" in
+		file://*)
+			_fp_src="${_fp_url#file://}"
+			case "$_fp_src" in localhost/*) _fp_src="/${_fp_src#localhost/}" ;; esac
+			if cat "$_fp_src" > "$_fp_body" 2>/dev/null && { [ ! -s "$_fp_body" ] || grep -q "^◆" "$_fp_body" 2>/dev/null; }; then
+				grep "^◆" "$_fp_body" > "$_fp_tmp" 2>/dev/null || true
+				if mv -f "$_fp_tmp" "$_fp_dest"; then
+					rm -f "$_fp_body"
+					return 0
+				fi
+			fi
+			rm -f "$_fp_body" "$_fp_tmp"
+			[ -f "$_fp_dest" ] || : > "$_fp_dest" 2>/dev/null || true
+			return 1
+			;;
+	esac
+	# Load stored validator for this dest (only sent back to its own URL).
+	_fp_etag=""
+	_fp_efile="${AMCACHEDIR:-}/.etag-${_fp_dest##*/}"
+	[ -n "${AMCACHEDIR:-}" ] && [ -f "$_fp_efile" ] && IFS="$(printf '\t')" read -r _fp_eurl _fp_eval < "$_fp_efile" || true
+	[ "${_fp_eurl:-}" = "$_fp_url" ] && _fp_etag="$_fp_eval"
+	_fp_hdr_etag=""
+	_fp_rc=1
+	if command -v curl >/dev/null 2>&1; then
+		_fp_args=(-Ls --compressed -D "$_fp_hdr" -o "$_fp_body")
+		[ -n "$_fp_etag" ] && _fp_args+=(-H "If-None-Match: $_fp_etag")
+		_fp_code=$(curl "${_fp_args[@]}" -w '%{http_code}' "$_fp_url" 2>/dev/null) || _fp_code=""
+		case "$_fp_code" in
+			304) _fp_rc=2 ;;
+			200)
+				_fp_hdr_etag=$(grep -i '^etag:' "$_fp_hdr" 2>/dev/null | tail -1 | tr -d '\r' | cut -d: -f2- | sed 's/^ *//')
+				[ -f "$_fp_body" ] || : > "$_fp_body"
+				_fp_rc=0
+				;;
+		esac
+	elif command -v wget >/dev/null 2>&1; then
+		# wget has no --compressed/If-None-Match here: plain fetch, no etag.
+		wget -q -O "$_fp_body" "$_fp_url" 2>/dev/null && _fp_rc=0
+	fi
+	if [ "$_fp_rc" -eq 2 ]; then
+		# 304: dest already current. If dest vanished, refetch unconditionally.
+		if [ -f "$_fp_dest" ]; then
+			rm -f "$_fp_body" "$_fp_hdr" "$_fp_tmp"
+			return 0
+		fi
+		_fp_rc=1
+		if command -v curl >/dev/null 2>&1; then
+			_fp_code=$(curl -Ls --compressed -D "$_fp_hdr" -o "$_fp_body" -w '%{http_code}' "$_fp_url" 2>/dev/null) || _fp_code=""
+			if [ "$_fp_code" = 200 ]; then
+				_fp_hdr_etag=$(grep -i '^etag:' "$_fp_hdr" 2>/dev/null | tail -1 | tr -d '\r' | cut -d: -f2- | sed 's/^ *//')
+				[ -f "$_fp_body" ] || : > "$_fp_body"
+				_fp_rc=0
+			fi
+		fi
+	fi
+	# Empty body = legitimate empty list; non-empty without ◆ lines is not
+	# a list - keep old dest and do NOT store its etag (else later 304s
+	# would keep the bogus state forever).
+	if [ "$_fp_rc" -ne 0 ] || { [ -s "$_fp_body" ] && ! grep -q "^◆" "$_fp_body" 2>/dev/null; }; then
+		rm -f "$_fp_body" "$_fp_hdr" "$_fp_tmp"
+		[ -f "$_fp_dest" ] || : > "$_fp_dest" 2>/dev/null || true
+		return 1
+	fi
+	grep "^◆" "$_fp_body" > "$_fp_tmp" 2>/dev/null || true
+	if mv -f "$_fp_tmp" "$_fp_dest"; then
+		chmod "$(printf '%04o' $((0666 & ~0$(umask))))" "$_fp_dest" 2>/dev/null || true
+		if [ -n "$_fp_hdr_etag" ] && [ -n "${AMCACHEDIR:-}" ] && [ -d "$AMCACHEDIR" ]; then
+			_fp_etmp=$(mktemp "$AMCACHEDIR/.etagtmp.XXXXXX" 2>/dev/null) || _fp_etmp=""
+			if [ -n "$_fp_etmp" ]; then
+				if printf '%s\t%s\n' "$_fp_url" "$_fp_hdr_etag" > "$_fp_etmp"; then
+					mv -f "$_fp_etmp" "$_fp_efile"
+				else
+					rm -f "$_fp_etmp"
+				fi
+			fi
+		fi
+		rm -f "$_fp_body" "$_fp_hdr"
+		return 0
+	fi
+	rm -f "$_fp_body" "$_fp_hdr" "$_fp_tmp"
+	[ -f "$_fp_dest" ] || : > "$_fp_dest" 2>/dev/null || true
+	return 1
+}
+
 # Download files
 _use_online_downloader() {
 	if command -v curl >/dev/null 2>&1; then
@@ -1028,7 +1133,7 @@ available_options="about add apikey backup clean clone config disable downgrade 
 
 _completion_lists() {
 	# Remove existing lists and download new ones
-	_use_online_reading_tool "$APPSLISTDB" 2>/dev/null | grep "^◆" > "$AMDATADIR/$ARCH-apps"
+	_fetch_plain_list "$APPSLISTDB" "$AMDATADIR/$ARCH-apps"
 	awk -v FS="(◆ | : )" '{print $2}' <"$AMDATADIR"/"$ARCH"-apps > "$AMDATADIR"/list
 	_completion_list_third_party
 	# Append options to the list
@@ -2024,12 +2129,12 @@ _sync_installation_scripts() {
 
 _sync_appimages_list() {
 	APPIMAGES_LIST="${APPIMAGES_LIST:-$AMREPO/programs/$ARCH-appimages}"
-	_use_online_reading_tool "$APPIMAGES_LIST" 2>/dev/null | grep "^◆" > "$AMDATADIR/$ARCH-appimages"
+	_fetch_plain_list "$APPIMAGES_LIST" "$AMDATADIR/$ARCH-appimages"
 }
 
 _sync_portable_list() {
 	PORTABLE_LIST="${PORTABLE_LIST:-$AMREPO/programs/$ARCH-portable}"
-	_use_online_reading_tool "$PORTABLE_LIST" 2>/dev/null | grep "^◆" > "$AMDATADIR/$ARCH-portable"
+	_fetch_plain_list "$PORTABLE_LIST" "$AMDATADIR/$ARCH-portable"
 }
 
 _sync_databases() {
