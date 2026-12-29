@@ -858,7 +858,7 @@ _reinstall_launcher_backup_and_compare() {
 	echo "App ID: $app_id" | _fit
 	# Copy the file to AMLAUNCHER_DIR
 	mkdir -p "$SCRIPTDIR"/AMLAUNCHER_DIR
-	cat "$MOUNT_POINT"/"$original_desktop_files" > "$SCRIPTDIR"/AMLAUNCHER_DIR/"$launcher_name"
+	printf "%b" "$launcher_content" > "$SCRIPTDIR"/AMLAUNCHER_DIR/"$launcher_name"
 	if [ -f "$SCRIPTDIR"/AMLAUNCHER_DIR/"$launcher_name" ]; then
 		# Standard patches
 		if echo "$argpath" | grep -q "^/opt\|^/var/opt"; then
@@ -899,7 +899,8 @@ _reinstall_launcher() {
 	else
 		LAUNCHERS_PATH="$DATADIR/$LAUNCHERS_DIR"
 	fi
-	APPIMAGEFILE4LAUNCHER="$argpath/$arg"
+	cd "$argpath" || exit 1
+	APPIMAGEFILE4LAUNCHER="$arg"
 	[ -f "$APPIMAGEFILE4LAUNCHER.real" ] && APPIMAGEFILE4LAUNCHER="$APPIMAGEFILE4LAUNCHER.real"
 	# Determine if argument is an AppImage
 	if [ -f "$APPIMAGEFILE4LAUNCHER" ]; then
@@ -908,30 +909,42 @@ _reinstall_launcher() {
 			# Determine if .desktop file exists
 			if [ -f "$LAUNCHERS_PATH"/"$launcher_name" ]; then
 				if [ -x "$APPIMAGEFILE4LAUNCHER" ]; then
-					exec 3< <("$APPIMAGEFILE4LAUNCHER" --appimage-mount 2>/dev/null)
-					read -r MOUNT_POINT <&3
-					APP_PID=$!
-					export MOUNT_POINT
-					# Determine names of the original .desktop files
-					original_desktop_files=$(ls "$MOUNT_POINT" 2>/dev/null | sort | grep ".desktop$" 2>/dev/null)
-					if [ -L "$MOUNT_POINT/$original_desktop_files" ] && [ ! -e "$MOUNT_POINT/$original_desktop_files" ]; then
-						original_desktop_files=""
+					./"$APPIMAGEFILE4LAUNCHER" --appimage-extract *.desktop 1>/dev/null
+					extracted_dir=""
+					if [ -d ./squashfs-root ]; then
+						extracted_dir="squashfs-root"
+					elif [ -d ./AppDir ]; then
+						extracted_dir="AppDir"
 					fi
-					if [ -n "$original_desktop_files" ]; then
+					if [ -n "$extracted_dir" ] && [ -d ./"$extracted_dir" ] && [ -n "$(ls -A ./"$extracted_dir" 2>/dev/null)" ]; then
+						# Determine names of the original .desktop files
+						original_desktop_files=$(ls "$extracted_dir" 2>/dev/null | sort | grep ".desktop$" 2>/dev/null)
 						# Determine if .desktop files are more than one
 						if [ "$(echo "$original_desktop_files" | wc -l)" = 1 ]; then
-							# Deterrmine app_id based on the name of the .desktop file
-							app_id=$(echo "$original_desktop_files" | sed "s/\.desktop$//g")
-							if [ -n "$pure_arg" ]; then
-								if ! grep -q "^StartupWMClass" "$LAUNCHERS_PATH"/"$launcher_name"; then
-									$SUDOCMD sed -i "/^\[Desktop Entry\]/a\StartupWMClass=$app_id" "$LAUNCHERS_PATH"/"$launcher_name"
+							if [ -L "$extracted_dir/$original_desktop_files" ] && [ ! -e "$extracted_dir/$original_desktop_files" ]; then
+								LINKPATH="$(readlink "$extracted_dir/$original_desktop_files" | sed 's|^\./||' 2>/dev/null)"
+								./"$APPIMAGEFILE4LAUNCHER" --appimage-extract "$LINKPATH" 1>/dev/null
+								if [ ! -f "$extracted_dir/$LINKPATH" ]; then
+									original_desktop_files=""
 								fi
-							else
-								_reinstall_launcher_backup_and_compare
+							fi
+							if [ -n "$original_desktop_files" ]; then
+								# Deterrmine app_id based on the name of the .desktop file
+								app_id=$(echo "$original_desktop_files" | sed "s/\.desktop$//g")
+								launcher_content=$(cat "$extracted_dir/$original_desktop_files"; printf '.')
+								launcher_content=${launcher_content%.}
+								wait
+								if [ -n "$pure_arg" ]; then
+									if ! grep -q "^StartupWMClass" "$LAUNCHERS_PATH"/"$launcher_name"; then
+										$SUDOCMD sed -i "/^\[Desktop Entry\]/a\StartupWMClass=$app_id" "$LAUNCHERS_PATH"/"$launcher_name"
+									fi
+								else
+									_reinstall_launcher_backup_and_compare
+								fi
 							fi
 						fi
+						[ -L ./"$extracted_dir" ] && rm -Rf ./"$extracted_dir" ./AppDir || rm -Rf ./"$extracted_dir"
 					fi
-					kill "$APP_PID" 2>/dev/null
 				fi
 			fi
 		fi
