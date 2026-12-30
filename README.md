@@ -1191,6 +1191,7 @@ Below you can access documentation pages for common issues and frequently asked 
 - [Checksum does not match or missing verified status](docs/troubleshooting.md#checksum-does-not-match-or-missing-verified-status)
 - [Failed to open squashfs image](docs/troubleshooting.md#failed-to-open-squashfs-image)
 - [Spyware, malware and dangerous software](docs/troubleshooting.md#spyware-malware-and-dangerous-software)
+- [StartupWMClass and application icon grouping issues](docs/troubleshooting.md#startupwmclass-and-application-icon-grouping-issues)
 - [Stop AppImage prompt to create its own launcher, desktop integration and doubled launchers](docs/troubleshooting.md#stop-appimage-prompt-to-create-its-own-launcher-desktop-integration-and-doubled-launchers)
 - [The script points to "releases" instead of downloading the latest stable](docs/troubleshooting.md#the-script-points-to-releases-instead-of-downloading-the-latest-stable)
 - [Ubuntu mess](docs/troubleshooting.md#ubuntu-mess)
