@@ -154,7 +154,9 @@ As an XFCE user, I've never encountered these issues myself, nor have I had much
 | [Back to "Troubleshooting"](#troubleshooting) | [Back to "Main Index"](../README.md#main-index) |
 | - | - |
 
-------------------------------------------------------------------------### Stop AppImage prompt to create its own launcher, desktop integration and doubled launchers
+------------------------------------------------------------------------
+
+### Stop AppImage prompt to create its own launcher, desktop integration and doubled launchers
 Some developers insist on creating Appimages that create their own launcher on first launch (like WALC and OpenShot). If the official solution proposed [here](https://discourse.appimage.org/t/stop-appimage-from-asking-to-integrate/488) doesn't work, you have two options to escape this trouble: "`-H`" and "`--sandbox`".
 
 **1. Option "-H" or "home": create a .home directory for the AppImage**
