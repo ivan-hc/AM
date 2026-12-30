@@ -6,6 +6,7 @@
 - [Checksum does not match or missing verified status](#checksum-does-not-match-or-missing-verified-status)
 - [Failed to open squashfs image](#failed-to-open-squashfs-image)
 - [Spyware, malware and dangerous software](#spyware-malware-and-dangerous-software)
+- [StartupWMClass and application icon grouping issues](#startupwmclass-and-application-icon-grouping-issues)
 - [Stop AppImage prompt to create its own launcher, desktop integration and doubled launchers](#stop-appimage-prompt-to-create-its-own-launcher-desktop-integration-and-doubled-launchers)
 - [The script points to "releases" instead of downloading the latest stable](#the-script-points-to-releases-instead-of-downloading-the-latest-stable)
 - [Ubuntu mess](#ubuntu-mess)
@@ -124,6 +125,37 @@ Before installing any application, try to know where it comes from first. This p
 | - | - |
 
 ------------------------------------------------------------------------
+### StartupWMClass and application icon grouping issues
+Desktop applications managed by “AM” use launchers with an -AM.desktop extension for two main reasons:
+
+1. To avoid overwriting launchers created by other package managers.
+2. To manage and identify AM-generated launchers in a standardized way.
+
+When this system was implemented, the potential issues arising from how certain desktop environments, particularly GNOME, handle application icons were not fully taken into account. These environments rely on various standards and properties, including StartupWMClass, to associate running applications with their corresponding icons in the taskbar or dock.
+
+Starting with version 11-3, “AM” attempts to patch AppImage .desktop files by using the original .desktop filename (located in the root of the AppImage, without its extension) as the StartupWMClass value, provided that upstream developers have not already defined one.
+
+Where supported, you can inspect these values by running:
+```
+am --reinstall --launcher
+```
+Although these patches are automatically applied to -AM.desktop files during installation, launchers of AppImages installed with earlier versions of “AM” must be reinstalled using `--reinstall --launcher` to benefit from this change.
+
+**Please note that this is only a workaround, not a universal solution**. The StartupWMClass mechanism has inherent limitations, and as of this writing, there is no indication that GNOME developers intend to address these issues upstream.
+
+For example, **the value reported by an application may differ depending on whether it is running under X11 or Wayland**. Under X11, you can inspect the relevant window properties using `xprop`. Under Wayland, you will need an equivalent tool capable of inspecting the application or compositor-specific window properties.
+
+Ultimately, **this is an issue that can only be properly addressed by the application developers themselves**. Neither “AM” nor any other package manager can reliably determine the correct StartupWMClass value for every application and display server combination. **If you encounter this problem, the best course of action is to report it to the upstream project and ask its developers to investigate**.
+
+As an XFCE user, I've never encountered these issues myself, nor have I had much reason to worry about StartupWMClass. If icon grouping problems are becoming a recurring source of frustration, trying a different desktop environment might be worth considering. After all, sometimes changing the environment is easier than fighting its quirks.
+
+------------------------------------------------------------------------
+
+| [Back to "Troubleshooting"](#troubleshooting) | [Back to "Main Index"](../README.md#main-index) |
+| - | - |
+
+------------------------------------------------------------------------
+
 ### Stop AppImage prompt to create its own launcher, desktop integration and doubled launchers
 Some developers insist on creating Appimages that create their own launcher on first launch (like WALC and OpenShot). If the official solution proposed [here](https://discourse.appimage.org/t/stop-appimage-from-asking-to-integrate/488) doesn't work, you have two options to escape this trouble: "`-H`" and "`--sandbox`".
 
